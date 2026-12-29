@@ -1,0 +1,4 @@
+newmtl floor_blue
+map_Kd floor_blue.png
+newmtl floor_orange
+map_Kd floor_orange.png

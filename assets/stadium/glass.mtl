@@ -1,0 +1,4 @@
+newmtl glass
+map_Kd glass.png
+newmtl canopy
+map_Kd canopy.png

@@ -1,0 +1,95 @@
+newmtl floor_blue
+Kd 1 1 1
+map_Kd floor_blue.png
+
+newmtl floor_orange
+Kd 1 1 1
+map_Kd floor_orange.png
+
+newmtl ramp_blue
+Kd 1 1 1
+map_Kd ramp_blue.png
+
+newmtl ramp_orange
+Kd 1 1 1
+map_Kd ramp_orange.png
+
+newmtl skyline
+Kd 1 1 1
+map_Kd skyline.png
+
+newmtl lights
+Kd 1 1 1
+map_Kd lights.png
+
+newmtl crowd_blue
+Kd 1 1 1
+map_Kd crowd_blue.png
+
+newmtl crowd_orange
+Kd 1 1 1
+map_Kd crowd_orange.png
+
+newmtl sign_blue
+Kd 1 1 1
+map_Kd sign_blue.png
+
+newmtl sign_orange
+Kd 1 1 1
+map_Kd sign_orange.png
+
+newmtl net_blue
+Kd 1 1 1
+map_Kd net_blue.png
+
+newmtl net_orange
+Kd 1 1 1
+map_Kd net_orange.png
+
+newmtl score_blue
+Kd 1 1 1
+map_Kd score_blue.png
+
+newmtl score_orange
+Kd 1 1 1
+map_Kd score_orange.png
+
+newmtl glass
+Kd 1 1 1
+map_Kd glass.png
+
+newmtl canopy
+Kd 1 1 1
+map_Kd canopy.png
+
+newmtl steel
+Kd 1 1 1
+map_Kd structure.png
+
+newmtl dark
+Kd 1 1 1
+map_Kd structure.png
+
+newmtl shadow
+Kd 1 1 1
+map_Kd structure.png
+
+newmtl blue
+Kd 1 1 1
+map_Kd structure.png
+
+newmtl orange
+Kd 1 1 1
+map_Kd structure.png
+
+newmtl white
+Kd 1 1 1
+map_Kd structure.png
+
+newmtl silver
+Kd 1 1 1
+map_Kd structure.png
+
+newmtl roof
+Kd 1 1 1
+map_Kd structure.png
