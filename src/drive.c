@@ -14,6 +14,13 @@ typedef struct {
 #define REACH SAT_FX16(.75)
 #define GRAVITY SAT_FX16(.00356)
 
+/* Inside the flat part, a suspension ray of length REACH cannot touch
+   the curved walls. The floor and ceiling are the only candidates. */
+static int on_flat_strip(const sat_vec3_t *point)
+{
+    return sat_fx16_abs(point->x) <= ARENA_HALF_WIDTH - ARENA_RADIUS - REACH;
+}
+
 static void add_scaled(sat_vec3_t *v, const sat_vec3_t *axis, sat_fx16_t amount)
 {
     sat_vec3_t delta;
@@ -55,7 +62,9 @@ static sat_fx16_t probe(const sat_vec3_t *anchor, const sat_vec3_t *up, Wheel *w
 {
     sat_fx16_t distance = REACH;
     wheel->contact = 0;
-    for (unsigned i = 0; i < sizeof(arena_profile)/sizeof(*arena_profile); ++i) {
+    const int flat = on_flat_strip(anchor);
+    const unsigned count = sizeof(arena_profile)/sizeof(*arena_profile);
+    for (unsigned i = 0; i < count; i += flat ? (count - 1) / 2 : 1) {
         const Plane *plane = &arena_profile[i];
         sat_fx16_t alignment = sat_fx16_mul(plane->nx, up->x) + sat_fx16_mul(plane->ny, up->y);
         if (alignment <= SAT_FX16(.05))
@@ -79,15 +88,13 @@ static void rotate(sat_vec3_t *axis, const sat_vec3_t *angular)
     sat_vec3_normalize(axis, axis);
 }
 
-static void tire(Drive *car, Wheel *wheel, sat_vec3_t lever, sat_fx16_t throttle, int drift,
+static void tire(Drive *car, Wheel *wheel, sat_vec3_t lever, sat_vec3_t forward,
+                 sat_fx16_t throttle, int drift,
                  sat_vec3_t *force, sat_vec3_t *torque)
 {
-    sat_vec3_t velocity, lateral, forward, axle;
+    sat_vec3_t velocity, lateral;
     sat_vec3_cross(&velocity, &car->angular, &lever);
     sat_vec3_add(&velocity, &velocity, &car->velocity);
-    sat_vec3_cross(&axle, &car->up, &car->forward);
-    sat_vec3_scale(&forward, &car->forward, sat_cos_deg(wheel->steering));
-    add_scaled(&forward, &axle, sat_sin_deg(wheel->steering));
     sat_vec3_cross(&lateral, &wheel->normal, &forward);
     sat_vec3_normalize(&lateral, &lateral);
     sat_vec3_cross(&forward, &lateral, &wheel->normal);
@@ -119,7 +126,9 @@ static void tire(Drive *car, Wheel *wheel, sat_vec3_t lever, sat_fx16_t throttle
 static void chassis(Drive *car)
 {
     /* Prevent the body crossing a surface during a jump or an inverted landing. */
-    for (unsigned i = 0; i < sizeof(arena_profile)/sizeof(*arena_profile); ++i) {
+    const int flat = on_flat_strip(&car->center);
+    const unsigned count = sizeof(arena_profile)/sizeof(*arena_profile);
+    for (unsigned i = 0; i < count; i += flat ? (count - 1) / 2 : 1) {
         const Plane *p = &arena_profile[i];
         sat_fx16_t gap = clearance(p, &car->center);
         if (gap >= SAT_FX16(.43))
@@ -184,10 +193,17 @@ void drive_apply(Drive *car, const Controls *input)
     sat_vec3_cross(&right, &car->up, &car->forward);
     sat_fx16_t speed = sat_vec3_length(&car->velocity);
     sat_fx16_t steering = SAT_FX16(45) - SAT_MIN(SAT_FX16(41.7), speed*49);
+    /* Both front wheels steer together. The rear axle points straight. */
+    const sat_fx16_t angle = sat_fx16_mul(steering,steer);
+    sat_vec3_t front = car->forward;
+    if (angle) {
+        sat_vec3_scale(&front,&car->forward,sat_cos_deg(angle));
+        add_scaled(&front,&right,sat_sin_deg(angle));
+    }
     int contacts = 0;
     for (int i = 0; i < 4; ++i) {
         Wheel *wheel = &car->wheels[i];
-        wheel->steering = i < 2 ? sat_fx16_mul(steering,steer) : 0;
+        wheel->steering = i < 2 ? angle : 0;
         sat_vec3_t lever = {0};
         add_scaled(&lever, &car->forward, i < 2 ? SAT_FX16(.94) : SAT_FX16(-.94));
         add_scaled(&lever, &right, i%2 ? SAT_FX16(.60) : SAT_FX16(-.60));
@@ -202,7 +218,8 @@ void drive_apply(Drive *car, const Controls *input)
         }
         ++contacts;
         add_scaled(&lever, &car->up, -distance);
-        tire(car, wheel, lever, throttle, input->drift && (car->speed >= 0 ? i >= 2 : i < 2), &force, &torque);
+        tire(car, wheel, lever, i < 2 ? front : car->forward, throttle,
+             input->drift && (car->speed >= 0 ? i >= 2 : i < 2), &force, &torque);
         sat_vec3_add(&support, &support, &wheel->normal);
         wheel->spin += sat_fx16_div(wheel->speed, WHEEL_RADIUS);
         if (wheel->spin > SAT_FX16(6.283185)) wheel->spin -= SAT_FX16(6.283185);
@@ -398,11 +415,54 @@ static void bounce(Ball *ball, const sat_vec3_t *normal, sat_fx16_t gap)
         add_scaled(&ball->velocity, normal, -sat_fx16_mul(speed, SAT_FX16(1.65)));
 }
 
-void ball_tick(Ball *ball, Drive *car, Drive *opponent)
+static void advance_ball(Ball *ball)
 {
     ball->velocity.y -= SAT_FX16(.00564);
     sat_vec3_scale(&ball->velocity, &ball->velocity, SAT_FX16(.99916));
     sat_vec3_add(&ball->position, &ball->position, &ball->velocity);
+}
+
+/* Shared by the match and the bot. Return the goal side without updating
+   the score or resetting a kickoff. The central strip only needs two planes. */
+static int ball_arena(Ball *ball)
+{
+    if (sat_fx16_abs(ball->position.x) <= ARENA_HALF_WIDTH - ARENA_RADIUS - BALL_RADIUS) {
+        const sat_vec3_t floor = {0,SAT_FX16_ONE,0}, roof = {0,-SAT_FX16_ONE,0};
+        bounce(ball,&floor,ball->position.y);
+        bounce(ball,&roof,ARENA_HEIGHT - ball->position.y);
+    } else {
+        for (unsigned i = 0; i < sizeof(arena_profile)/sizeof(*arena_profile); ++i) {
+            const Plane *p = &arena_profile[i];
+            const sat_vec3_t normal = {p->nx,p->ny,0};
+            bounce(ball, &normal, clearance(p, &ball->position));
+        }
+    }
+    sat_fx16_t z = ball->position.z;
+    if (sat_fx16_abs(ball->position.x) <= GOAL_HALF_WIDTH - BALL_RADIUS &&
+        ball->position.y <= GOAL_HEIGHT - BALL_RADIUS) {
+        if (sat_fx16_abs(z) > ARENA_HALF_LENGTH + BALL_RADIUS) {
+            return z > 0 ? 1 : -1;
+        }
+    } else {
+        sat_vec3_t normal = {0,0,z > 0 ? -SAT_FX16_ONE : SAT_FX16_ONE};
+        bounce(ball, &normal, ARENA_HALF_LENGTH - sat_fx16_abs(z));
+    }
+    if (ball->position.y <= BALL_RADIUS + SAT_FX16(.05)) {
+        if (sat_fx16_abs(ball->velocity.y) < SAT_FX16(.01))
+            ball->velocity.y = 0;
+    }
+    return 0;
+}
+
+int ball_predict_step(Ball *ball)
+{
+    advance_ball(ball);
+    return ball_arena(ball);
+}
+
+void ball_tick(Ball *ball, Drive *car, Drive *opponent)
+{
+    advance_ball(ball);
     /* Sample both contacts against the same position and velocity. */
     sat_vec3_t push = {0}, impulse = {0};
     int hits = hit_ball(ball, car, &push, &impulse);
@@ -412,28 +472,16 @@ void ball_tick(Ball *ball, Drive *car, Drive *opponent)
         add_scaled(&ball->velocity,&impulse,SAT_FX16_ONE/hits);
     }
     if (opponent) car_contact(car,opponent);
-    for (unsigned i = 0; i < sizeof(arena_profile)/sizeof(*arena_profile); ++i) {
-        const Plane *p = &arena_profile[i];
-        const sat_vec3_t normal = {p->nx,p->ny,0};
-        bounce(ball, &normal, clearance(p, &ball->position));
+    const int goal = ball_arena(ball);
+    if (goal) {
+        if (goal > 0) ++ball->blue;
+        else ++ball->orange;
+        kickoff(car, ball);
+        if (opponent) drive_spawn(opponent,SAT_FX16(70),SAT_FX16(180));
+        return;
     }
-    sat_fx16_t z = ball->position.z;
-    if (sat_fx16_abs(ball->position.x) <= GOAL_HALF_WIDTH - BALL_RADIUS &&
-        ball->position.y <= GOAL_HEIGHT - BALL_RADIUS) {
-        if (sat_fx16_abs(z) > ARENA_HALF_LENGTH + BALL_RADIUS) {
-            if (z > 0) ++ball->blue;
-            else ++ball->orange;
-            kickoff(car, ball);
-            if (opponent) drive_spawn(opponent,SAT_FX16(70),SAT_FX16(180));
-            return;
-        }
-    } else {
-        sat_vec3_t normal = {0,0,z > 0 ? -SAT_FX16_ONE : SAT_FX16_ONE};
-        bounce(ball, &normal, ARENA_HALF_LENGTH - sat_fx16_abs(z));
-    }
-    if (ball->position.y <= BALL_RADIUS + SAT_FX16(.05)) {
-        if (sat_fx16_abs(ball->velocity.y) < SAT_FX16(.01))
-            ball->velocity.y = 0;
+    if (ball->position.y <= BALL_RADIUS + SAT_FX16(.05) &&
+        (ball->velocity.x || ball->velocity.z)) {
         sat_mat4_t rx, rz, roll;
         sat_mat4_rotate_x(&rx, sat_fx16_mul(ball->velocity.z, SAT_FX16(28.22)));
         sat_mat4_rotate_z(&rz, -sat_fx16_mul(ball->velocity.x, SAT_FX16(28.22)));

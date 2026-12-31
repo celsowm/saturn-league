@@ -1,31 +1,72 @@
 #include "background.h"
 #include <saturn/color.h>
 #include <saturn/vdp2.h>
+#include <saturn/vdp2_floor.h>
 #include <saturn/vdp2_layers.h>
 #include "arena_art.h"
+#include "arena_dimensions.h"
 
+/* RBG0 shows two maps. Set A is the turf, scaled line by line by a coefficient
+   table; a line whose coefficient carries the B flag shows the city instead.
+   Tables sit in bank A0, pattern names in A1 and the cells in bank B. */
 enum {
-    BITMAP = 0x40000, TABLE_A = 0x60000, TABLE_B = 0x60100, PALETTE_BANK = 1,
-    SIZE = 512, ROW_WORDS = SIZE / 4, ART_TOP = 120, ART_HEIGHT = 160,
-    ART_WORDS = 64
+    TABLES = 0x00000, TABLE_STRIDE = 0x800, COEFFICIENTS = 0x400,
+    CITY_ONLY = 0x1000,
+    CITY_NAMES = 0x20000, TURF_NAMES = 0x24000,
+    CELLS = 0x40000, CELL_BYTES = 64,
+    CITY_PALETTE = 1, TURF_PALETTE = 2,
+    LINES = 224, SIZE = 512, PAGE = 64, ART_TOP = 80/8,
+    CITY_CELLS = sizeof(panorama)/CELL_BYTES, TURF_CELLS = sizeof(turf_cells)/CELL_BYTES,
+    ART_BOTTOM = ART_TOP + CITY_CELLS/PAGE,
+    ABOVE = CITY_CELLS + TURF_CELLS, BELOW = ABOVE + 1
 };
 
-static uint32_t next_table = TABLE_B;
+static unsigned next_table;
 static sat_fx16_t cosine = SAT_FX16_ONE, sine;
+static sat_vdp2_rotation_params_t turf;
+static uint32_t coefficients[LINES];
+static int turf_visible;
 
-static sat_result_t upload_panorama(void)
+static sat_result_t write_names(uint32_t address, const uint32_t row[PAGE], unsigned y)
 {
-    uint16_t row[ROW_WORDS];
-    for (unsigned y = 0; y < SIZE; ++y) {
-        if (y < ART_TOP || y >= ART_TOP + ART_HEIGHT) {
-            const uint16_t fill = y < ART_TOP ? 0x0000 : 0x6666;
-            for (unsigned x = 0; x < ROW_WORDS; ++x) row[x] = fill;
-        } else {
-            const uint16_t *art = panorama[y - ART_TOP];
-            for (unsigned x = 0; x < ART_WORDS; ++x)
-                row[x] = row[x + ART_WORDS] = art[x];
-        }
-        sat_result_t result = sat_vdp2_vram_write_words(BITMAP/2 + y*ROW_WORDS, row, ROW_WORDS);
+    /* Two-word names: palette number, then the cell address in 32-byte units. */
+    uint16_t words[PAGE * 2];
+    for (unsigned x = 0; x < PAGE; ++x) {
+        words[x*2] = row[x] >> 16;
+        words[x*2 + 1] = row[x];
+    }
+    return sat_vdp2_vram_write_words((address + y*sizeof(words)) / 2, words, PAGE * 2);
+}
+
+static uint32_t name(unsigned palette, unsigned cell)
+{
+    return (uint32_t)palette << 20 | (CELLS + cell*CELL_BYTES) / 32;
+}
+
+static sat_result_t upload_maps(void)
+{
+    sat_result_t result = sat_vdp2_vram_write_words(CELLS/2, panorama, sizeof(panorama)/2);
+    if (result != SAT_OK) return result;
+    result = sat_vdp2_vram_write_words(CELLS/2 + sizeof(panorama)/2, turf_cells, sizeof(turf_cells)/2);
+    if (result != SAT_OK) return result;
+    /* Flat cells extend the first and the last colour of the artwork. */
+    uint16_t flat[CELL_BYTES];
+    for (unsigned i = 0; i < CELL_BYTES; ++i)
+        flat[i] = i < CELL_BYTES/2 ? panorama[0] : panorama[sizeof(panorama)/2 - 1];
+    result = sat_vdp2_vram_write_words((CELLS + ABOVE*CELL_BYTES)/2, flat, CELL_BYTES);
+    if (result != SAT_OK) return result;
+
+    enum { TURF_COLUMNS = 32, TURF_ROWS = TURF_CELLS / TURF_COLUMNS };
+    for (unsigned y = 0; y < PAGE; ++y) {
+        uint32_t row[PAGE];
+        for (unsigned x = 0; x < PAGE; ++x)
+            row[x] = name(CITY_PALETTE, y < ART_TOP ? ABOVE : y >= ART_BOTTOM ? BELOW
+                                        : (y - ART_TOP)*PAGE + x);
+        result = write_names(CITY_NAMES, row, y);
+        if (result != SAT_OK) return result;
+        for (unsigned x = 0; x < PAGE; ++x)
+            row[x] = name(TURF_PALETTE, CITY_CELLS + y%TURF_ROWS*TURF_COLUMNS + x%TURF_COLUMNS);
+        result = write_names(TURF_NAMES, row, y);
         if (result != SAT_OK) return result;
     }
     return SAT_OK;
@@ -33,20 +74,55 @@ static sat_result_t upload_panorama(void)
 
 sat_result_t background_init(void)
 {
-    sat_result_t result = sat_vdp2_palette_upload(background_palette, 16, PALETTE_BANK*256);
+    sat_result_t result = sat_vdp2_palette_upload(background_palette, 256, CITY_PALETTE*256);
     if (result != SAT_OK) return result;
-    result = upload_panorama();
+    result = sat_vdp2_palette_upload(turf_palette, sizeof(turf_palette)/2, TURF_PALETTE*256);
+    if (result != SAT_OK) return result;
+    result = upload_maps();
+    if (result != SAT_OK) return result;
+    for (unsigned y = 0; y < LINES; ++y)
+        coefficients[y] = sat_vdp2_rotation_coefficient_2word(0, SAT_VDP2_COEFFICIENT_USE_B);
+    result = sat_vdp2_rotation_write_coefficients(CITY_ONLY, coefficients, LINES);
     if (result != SAT_OK) return result;
 
-    sat_vdp2_rotation_bitmap_config_t config;
-    sat_vdp2_rotation_bitmap_config_default(&config);
-    config.height_512 = 1;
-    config.color_mode = SAT_VDP2_COLOR_MODE_16;
+    sat_vdp2_rotation_config_t config;
+    sat_vdp2_rotation_config_default(&config);
+    config.color_mode = SAT_VDP2_COLOR_MODE_256;
+    config.pattern_name_words = 2;
     config.transparent = 0;
-    config.palette = PALETTE_BANK;
-    config.bitmap_address = BITMAP;
-    config.table_address = TABLE_A;
-    return sat_vdp2_rotation_bitmap_configure(&config);
+    config.name_bank_mask = SAT_VDP2_BANK_A1;
+    config.char_bank_mask = SAT_VDP2_BANK_B0 | SAT_VDP2_BANK_B1;
+    config.parameter_mode = SAT_VDP2_ROTATION_PARAMETER_COEFFICIENT;
+    config.coefficients_a.enabled = 1;
+    config.map_b.plane_pages_x = config.map_b.plane_pages_y = 1;
+    for (unsigned i = 0; i < 16; ++i) {
+        config.plane_address[i] = TURF_NAMES;
+        config.map_b.plane_address[i] = CITY_NAMES;
+    }
+    config.table_address = TABLES;
+    return sat_vdp2_rotation_configure(&config);
+}
+
+int background_place_turf(const sat_mat4_t *view, const sat_vec3_t *eye,
+                          sat_fx16_t fov, sat_fx16_t near, sat_fx16_t far)
+{
+    /* The painted turf has no edge of its own: the ramps and the end walls
+       hide it, up to the 18-unit lip where the glass begins. Inside a goal
+       it could show through the seams. */
+    turf_visible = 0;
+    if (eye->y >= SAT_FX16(18) || sat_fx16_abs(eye->z) > ARENA_HALF_LENGTH) return 0;
+    static const sat_vdp2_floor_t floor = {
+        .width = SIZE*5/8, .height = LINES,
+        /* 64 dots for each 11.75-unit mowing stripe. */
+        .density = SAT_FX16(64/11.75), .period = SAT_FX16(SIZE)
+    };
+    sat_mat4_t projection, view_projection;
+    turf_visible =
+        sat_mat4_perspective(&projection, fov, SAT_FX16(320.0/224), near, far) == SAT_OK &&
+        sat_mat4_multiply(&view_projection, &projection, view) == SAT_OK &&
+        sat_vdp2_floor_from_view(&floor, &view_projection, eye, near, far,
+                                 &turf, coefficients) == SAT_OK;
+    return turf_visible;
 }
 
 sat_result_t background_submit(const sat_mat4_t *view, sat_fx16_t eye_height, unsigned focal)
@@ -62,19 +138,28 @@ sat_result_t background_submit(const sat_mat4_t *view, sat_fx16_t eye_height, un
     }
     /* Keep the stands below the skyline as the camera climbs the wall.
        Leave room for the screen diagonal at any roll angle. */
-    const sat_fx16_t scale = SAT_FX16(.75);
-    const sat_fx16_t pitch = sat_fx16_mul(view->m[9], scale * (int)focal);
-    const sat_fx16_t offset = pitch + (SAT_FX16(40) - eye_height) * 6 / 5;
-    const sat_vdp2_rotation_params_t params = {
+    const sat_fx16_t pitch = sat_fx16_mul(view->m[9], SAT_FX16(.5) * (int)focal);
+    const sat_fx16_t offset = pitch + (SAT_FX16(40) - eye_height) * 6 / 5 + SAT_FX16(58);
+    const sat_vdp2_rotation_params_t city = {
         .xst = SAT_FX16(-160), .yst = SAT_FX16(-112),
         .dyst = SAT_FX16_ONE, .dx = SAT_FX16_ONE,
         .matrix = {cosine, sine, 0, -sine, cosine, 0},
-        .mx = SAT_FX16(SIZE/2),
+        .mx = SAT_FX16(330),
         .my = SAT_FX16(SIZE/2) + SAT_CLAMP(offset, -SAT_FX16(108), SAT_FX16(108)),
-        .kx = scale, .ky = scale
+        .kx = SAT_FX16_ONE, .ky = SAT_FX16_ONE
     };
     /* The VDP1 swap commits the new table address at VBlank. */
-    sat_result_t result = sat_vdp2_rotation_write_params(next_table, &params, &params);
-    if (result == SAT_OK) next_table = next_table == TABLE_A ? TABLE_B : TABLE_A;
-    return result;
+    const uint32_t table = TABLES + next_table*TABLE_STRIDE;
+    if (turf_visible) {
+        turf.coefficient_address = table + COEFFICIENTS;
+        const sat_result_t result = sat_vdp2_rotation_write_coefficients(table + COEFFICIENTS,
+                                                                         coefficients, LINES);
+        if (result != SAT_OK) return result;
+    } else {
+        turf = city;
+        turf.coefficient_address = CITY_ONLY;
+        turf.coefficient_step = SAT_FX16_ONE;
+    }
+    next_table ^= 1;
+    return sat_vdp2_rotation_write_params(table, &turf, &city);
 }

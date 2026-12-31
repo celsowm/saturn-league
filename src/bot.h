@@ -3,6 +3,11 @@
 
 #include "drive.h"
 
-Controls bot_input(const Drive *car, const Ball *ball, const Drive *player);
+typedef struct {
+    sat_vec3_t target;
+    unsigned remaining;
+} Bot;
+
+Controls bot_input(Bot *bot, const Drive *car, const Ball *ball, const Drive *player);
 
 #endif

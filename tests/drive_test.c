@@ -205,11 +205,36 @@ static void modern_controls(void)
     puts("Digital, analog, steering, airborne axes and jump edges: OK");
 }
 
+static void ball_forecast(void)
+{
+    Drive car;
+    Ball live = {0};
+    kickoff(&car,&live);
+    live.position = (sat_vec3_t){SAT_FX16(85),SAT_FX16(9),0};
+    live.velocity = (sat_vec3_t){SAT_FX16(.68),-SAT_FX16(.1),SAT_FX16(.22)};
+    Ball forecast = live;
+    for (int tick=0; tick<144; ++tick) {
+        assert(!ball_predict_step(&forecast));
+        ball_tick(&live,&car,NULL);
+        assert(forecast.position.x == live.position.x && forecast.position.y == live.position.y &&
+               forecast.position.z == live.position.z);
+        assert(forecast.velocity.x == live.velocity.x && forecast.velocity.y == live.velocity.y &&
+               forecast.velocity.z == live.velocity.z);
+    }
+    assert(forecast.velocity.x < 0);
+    forecast.position = (sat_vec3_t){0,BALL_RADIUS,ARENA_HALF_LENGTH + BALL_RADIUS};
+    forecast.velocity = (sat_vec3_t){0,0,SAT_FX16(.5)};
+    assert(ball_predict_step(&forecast) == 1);
+    assert(!forecast.blue && !forecast.orange);
+    puts("Ball prediction matches the arena and stops at a goal: OK");
+}
+
 static void bot_match(void)
 {
     const int offsets[] = {0,-45,45};
     for (unsigned i = 0; i < sizeof(offsets)/sizeof(*offsets); ++i) {
         Drive car, bot;
+        Bot plan = {0};
         Ball ball = {0};
         kickoff(&car,&ball);
         drive_spawn(&bot,SAT_FX16(70),SAT_FX16(180));
@@ -217,7 +242,7 @@ static void bot_match(void)
         if (offsets[i]) ball.position.z = -SAT_FX16(20);
         int tick = 0;
         while (tick++ < 1500 && !ball.orange && !ball.blue) {
-            Controls input = bot_input(&bot,&ball,&car);
+            Controls input = bot_input(&plan,&bot,&ball,&car);
             drive_apply(&bot,&input);
             ball_tick(&ball,&car,&bot);
         }
@@ -230,12 +255,13 @@ static void bot_match(void)
 static void bot_defense(void)
 {
     Drive car, bot;
+    Bot plan = {0};
     Ball ball = {0};
     kickoff(&car,&ball);
     drive_spawn(&bot,SAT_FX16(70),SAT_FX16(180));
     ball.velocity.z = SAT_FX16(.9);
     for (int tick = 0; tick < 100 && ball.velocity.z > 0; ++tick) {
-        Controls input = bot_input(&bot,&ball,&car);
+        Controls input = bot_input(&plan,&bot,&ball,&car);
         drive_apply(&bot,&input);
         ball_tick(&ball,&car,&bot);
     }
@@ -247,12 +273,13 @@ static void bot_defense(void)
 static void bot_avoids_player(void)
 {
     Drive car, bot;
+    Bot plan = {0};
     Ball ball = {0};
     kickoff(&car,&ball);
     drive_spawn(&bot,SAT_FX16(70),SAT_FX16(180));
     ball.position.z = -SAT_FX16(135);
     for (int tick = 0; tick < 400; ++tick) {
-        const Controls input = bot_input(&bot,&ball,&car);
+        const Controls input = bot_input(&plan,&bot,&ball,&car);
         drive_apply(&bot,&input);
         drive_tick(&car,0,0,0);
         ball_tick(&ball,&car,&bot);
@@ -263,7 +290,7 @@ static void bot_avoids_player(void)
     /* Already touching, with the ball beyond the stationary player. */
     drive_spawn(&bot,-SAT_FX16(67),SAT_FX16(180));
     for (int tick = 0; tick < 60; ++tick) {
-        Controls input = bot_input(&bot,&ball,&car);
+        Controls input = bot_input(&plan,&bot,&ball,&car);
         if (!tick) assert(input.throttle < 0 && !input.boost);
         drive_apply(&bot,&input);
         drive_tick(&car,0,0,0);
@@ -303,6 +330,7 @@ static void contested_ball(void)
 
 int main(void)
 {
+    ball_forecast();
     bot_match();
     bot_defense();
     bot_avoids_player();

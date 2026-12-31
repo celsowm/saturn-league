@@ -47,24 +47,15 @@ def field():
     turf.save(OUT/"field.png")
     # The four-by-four panels on each half share the same texel density.
     for team in TEAMS:
+        # Turf only. src/field_lines.c draws the markings: a painted line one
+        # texel wide stretches into a white slab next to the camera.
         floor = Image.new("RGB", (256,192))
-        draw = ImageDraw.Draw(floor)
         for y in range(192):
             for x in range(256):
                 tone = 3 + (y//12)%2
                 if rng.randrange(10) == 0:
                     tone += rng.choice((-1,1))
                 floor.putpixel((x,y), tuple(bytes.fromhex(palette[tone][1:])))
-        draw.line((0,0,255,0),fill=WHITE)
-        draw.ellipse((95,-25,161,25),outline=WHITE,width=1)
-        draw.ellipse((125,-2,131,2),fill=WHITE)
-        draw.rectangle((66,144,190,191),outline=WHITE)
-        draw.rectangle((82,170,174,191),outline=TEAMS[team])
-        draw.line((0,191,255,191),fill=TEAMS[team],width=2)
-        for x in (0,255):
-            draw.line((x,0,x,191),fill=TEAMS[team])
-        if team == "orange":
-            floor = floor.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
         floor.save(OUT/f"floor_{team}.png")
     # The first pixel occupies the high nibble of a VDP2 bitmap byte.
     pixels = turf.tobytes()

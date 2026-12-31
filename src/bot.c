@@ -2,17 +2,49 @@
 
 /* Brasa guards +Z. All distances and velocities use the same Q16.16
    units as the wheels. The bot only produces driver inputs. */
-static sat_vec3_t intercept(const Drive *car, const Ball *ball)
+/* The CPU should commit to a read for a short time, leaving the player a
+   chance to change the play before it reacts to the new ball trajectory. */
+enum { PLAN_INTERVAL = 12, PREDICTION_LIMIT = 96 };
+
+/* Estimate a run with a turn before the straight. The extra distance
+   grows with speed because the front wheels have less steering lock. */
+static sat_fx16_t route_length(const Drive *car, const sat_vec3_t *point)
 {
     sat_vec3_t delta;
-    sat_vec3_sub(&delta, &ball->position, &car->center);
+    sat_vec3_sub(&delta,point,&car->center);
     delta.y = 0;
-    const sat_fx16_t distance = sat_vec3_length(&delta);
-    int lead = SAT_MIN(42, distance / SAT_FX16(.85));
-    sat_vec3_t point = ball->position;
-    point.x += ball->velocity.x * lead;
-    point.z += ball->velocity.z * lead;
+    sat_fx16_t distance = sat_vec3_length(&delta);
+    if (distance < SAT_FX16(1)) return distance;
+    const sat_fx16_t heading = sat_fx16_div(sat_vec3_dot(&car->forward,&delta),distance);
+    const sat_fx16_t radius = SAT_FX16(4) + sat_fx16_abs(car->speed)*12;
+    return distance + sat_fx16_mul(radius,SAT_FX16_ONE - heading);
+}
 
+static sat_vec3_t intercept(const Drive *car, const Ball *ball)
+{
+    Ball next = {.position = ball->position, .velocity = ball->velocity};
+    sat_vec3_t point = ball->position;
+    /* Only look for a reachable low point. Stop before the next kickoff.
+       A stationary ball already has an exact target. */
+    if (sat_vec3_length(&ball->velocity) > SAT_FX16(.01) || point.y > BALL_RADIUS + SAT_FX16(.05)) {
+        const sat_fx16_t speed = SAT_CLAMP(car->speed + SAT_FX16(.12),SAT_FX16(.30),SAT_FX16(.58));
+        int reachable = 0;
+        const int limit = ball->position.y < SAT_FX16(5) && ball->velocity.y < SAT_FX16(.1)
+                        ? 42 : PREDICTION_LIMIT;
+        for (int t = 1; t <= limit; ++t) {
+            if (ball_predict_step(&next)) break;
+            if (t % PLAN_INTERVAL) continue;
+            point = next.position;
+            if (point.y <= SAT_FX16(5) && route_length(car,&point) <= t*speed) {
+                reachable = 1;
+                break;
+            }
+        }
+        if (!reachable && ball->velocity.z > SAT_FX16(.25) && point.z > car->center.z
+            && ball->position.y > SAT_FX16(6)) {
+            point.z = SAT_MIN(SAT_FX16(175),point.z + SAT_FX16(12));
+        }
+    }
     /* Meet an incoming shot on the goal side instead of chasing it into
        the net. A shot outside the posts can be challenged normally. */
     if (ball->velocity.z > SAT_FX16(.25) && ball->position.z > SAT_FX16(45)) {
@@ -28,9 +60,8 @@ static sat_vec3_t intercept(const Drive *car, const Ball *ball)
     return point;
 }
 
-static sat_vec3_t approach(const Drive *car, const Ball *ball)
+static sat_vec3_t approach(const Drive *car, const Ball *ball, sat_vec3_t point)
 {
-    sat_vec3_t point = intercept(car,ball);
     sat_fx16_t side = car->center.x - point.x;
     sat_fx16_t behind = car->center.z - point.z;
     /* Approach on the goal side of the ball. The near post is a better
@@ -38,12 +69,16 @@ static sat_vec3_t approach(const Drive *car, const Ball *ball)
     const sat_fx16_t goal_x = SAT_CLAMP(point.x,-SAT_FX16(13),SAT_FX16(13));
     const sat_fx16_t slope = sat_fx16_div(point.x - goal_x,ARENA_HALF_LENGTH + point.z);
     const sat_fx16_t offset = SAT_CLAMP(slope * 9,-SAT_FX16(9),SAT_FX16(9));
-    if (behind < -SAT_FX16(1) && point.z < SAT_FX16(155)) {
+    if (ball->velocity.z > SAT_FX16(.25)) {
+        /* A shot on our end takes priority over lining up an attack. */
+        if (behind < 0 && sat_fx16_abs(point.x) < GOAL_HALF_WIDTH && ball->position.y > SAT_FX16(6))
+            point.z = SAT_MAX(point.z,SAT_FX16(160));
+    } else if (behind < -SAT_FX16(1) && point.z < SAT_FX16(155)) {
         int sign = side < 0 ? -1 : 1;
         if (sat_fx16_abs(point.x) > SAT_FX16(85)) sign = point.x > 0 ? -1 : 1;
         point.x += sign * SAT_FX16(12);
         point.z += SAT_FX16(12);
-    } else if (ball->velocity.z < SAT_FX16(.25)) {
+    } else {
         if (behind > SAT_FX16(11) || sat_fx16_abs(side - offset) > SAT_FX16(9)) {
             point.x += offset;
             point.z += SAT_FX16(9);
@@ -90,7 +125,7 @@ static int avoid_player(const Drive *car, const Drive *player, sat_vec3_t *aim,
     return 0;
 }
 
-Controls bot_input(const Drive *car, const Ball *ball, const Drive *player)
+Controls bot_input(Bot *bot, const Drive *car, const Ball *ball, const Drive *player)
 {
     Controls input = {0};
     if (car->airborne) return input;
@@ -99,7 +134,21 @@ Controls bot_input(const Drive *car, const Ball *ball, const Drive *player)
         return input;
     }
 
-    sat_vec3_t point = approach(car,ball);
+    if (!bot->remaining) {
+        bot->target = intercept(car,ball);
+        bot->remaining = PLAN_INTERVAL;
+    }
+    --bot->remaining;
+    sat_vec3_t point = approach(car,ball,bot->target);
+    sat_vec3_t to_ball;
+    sat_vec3_sub(&to_ball,&ball->position,&car->center);
+    const sat_fx16_t ball_distance = sat_vec3_length(&to_ball);
+    if (ball_distance < SAT_FX16(24) && sat_vec3_dot(&to_ball,&car->forward) > 0
+        && ball->velocity.z > SAT_FX16(.25) && ball->position.y < SAT_FX16(6)) {
+        point = ball->position;
+        point.x += 6*ball->velocity.x;
+        point.z += 6*ball->velocity.z;
+    }
     sat_vec3_t aim;
     sat_vec3_sub(&aim,&point,&car->center);
     aim.y = 0;
@@ -115,12 +164,21 @@ Controls bot_input(const Drive *car, const Ball *ball, const Drive *player)
     input.throttle = SAT_FX16_ONE;
     /* Slow down for a tight turn. A fast car has little steering lock;
        a full brake/reverse oscillation at zero speed cannot turn it. */
-    sat_fx16_t desired = SAT_FX16(.72);
+    sat_fx16_t desired = SAT_FX16(.56);
     if (ahead < SAT_FX16(.65)) desired = SAT_FX16(.16);
     else if (ahead < SAT_FX16(.94)) desired = SAT_FX16(.32);
     else if (distance < SAT_FX16(22) && ball->velocity.z > -SAT_FX16(.1)
              && sat_fx16_abs(ball->position.x - car->center.x) > SAT_FX16(2))
         desired = SAT_FX16(.40);
+    if (ball->velocity.z > SAT_FX16(.25) && ball->position.y < SAT_FX16(6)
+        && car->forward.z < -SAT_FX16(.8) && ball_distance < SAT_FX16(34))
+        desired = SAT_FX16(.16);
+    if (ahead < -SAT_FX16(.8) && ball->velocity.z > SAT_FX16(.25)
+        && ball->position.y < SAT_FX16(6) && sat_fx16_abs(sideways) < SAT_FX16(.20)) {
+        input.steer = -input.steer;
+        input.throttle = -SAT_FX16_ONE;
+        return input;
+    }
     if (ahead < -SAT_FX16(.55)) {
         input.steer = sideways < 0 ? -SAT_FX16_ONE : SAT_FX16_ONE;
         if (car->speed > SAT_FX16(.18)) desired = SAT_FX16(.08);
@@ -129,8 +187,9 @@ Controls bot_input(const Drive *car, const Ball *ball, const Drive *player)
     else if (car->speed > desired) input.throttle = 0;
     input.drift = ahead < SAT_FX16(.65) && sat_fx16_abs(car->speed) > SAT_FX16(.18);
     input.boost = ahead > SAT_FX16(.96) && distance > SAT_FX16(16)
-               && car->speed < SAT_FX16(.62) && ball->position.z > SAT_FX16(12)
-               && ball->velocity.z <= SAT_FX16(.1);
+               && car->speed < SAT_FX16(.48) && distance > SAT_FX16(28)
+               && ball->position.z > SAT_FX16(12)
+               && (ball->velocity.z <= SAT_FX16(.1) || car->forward.z > SAT_FX16(.8));
     if (ahead > SAT_FX16(.93) && distance < SAT_FX16(11) && distance > SAT_FX16(4)
         && ball->position.y > SAT_FX16(3.3) && ball->position.y < SAT_FX16(6.5)
         && ball->velocity.y < SAT_FX16(.08))

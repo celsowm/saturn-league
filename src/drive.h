@@ -40,6 +40,8 @@ typedef struct {
 } Drive;
 
 void kickoff(Drive *car, Ball *ball);
+/* Advance only the physical trajectory, returning the goal side or zero. */
+int ball_predict_step(Ball *ball);
 void ball_tick(Ball *ball, Drive *car, Drive *opponent);
 void drive_spawn(Drive *car, sat_fx16_t z, sat_fx16_t heading);
 void drive_tick(Drive *car, int throttle, int steer, int jump);

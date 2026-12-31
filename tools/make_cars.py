@@ -1,6 +1,7 @@
 """Run with Blender in background mode. Local axes: +Y forward, +Z up."""
 from math import cos, sin, tau
 from pathlib import Path
+import sys
 
 import bpy
 import bmesh
@@ -8,6 +9,7 @@ from mathutils import Vector
 
 OUT = Path(__file__).resolve().parents[1] / "assets/cars"
 OUT.mkdir(parents=True, exist_ok=True)
+GAME_ONLY = "--game-only" in sys.argv
 COLORS = {
     "blue": "148ffa", "navy": "1340a1", "sky": "49d9ff", "gold": "ffca32",
     "red": "f13924", "wine": "99222b", "coral": "ff6941", "cream": "fff1cd",
@@ -108,39 +110,46 @@ def decal(name, x, y, z, width, height, pigment, axis):
     part(name, points, [(0,1,2,3)], [pigment])
 
 
-def wheel(side, y, radius, accent):
-    # One continuous profile, including tire shoulders, rim and hub.
-    profile = [( .68, .91, "rubber"), (.75, 1, "tread"), (.94, 1, "rubber"),
-               (.995, .80, "rubber"), (.995, .55, accent), (1, .42, "metal")]
+def wheel(side, y, radius, accent, compact, distant=False):
+    # Keep the tire outline and the contrast at the rim in the game mesh.
+    # The distant wheel is an open drum: tread plus one disc in the rim colour.
+    profile = [(.68, 1, "tread"), (1, 1, accent)] if distant else [(.68, 1, "tread"), (.995, 1, "rubber"), (1, .55, accent)] if compact else [
+        (.68, .91, "rubber"), (.75, 1, "tread"), (.94, 1, "rubber"),
+        (.995, .80, "rubber"), (.995, .55, accent), (1, .42, "metal")]
+    segments = 8 if compact or distant else 10
+    hub = radius*cos(tau/20)
     vertices = []
     for x, r, _ in profile:
-        for k in range(10):
-            angle = tau * k / 10
-            vertices.append((side*x, y + radius*r*cos(angle), radius*(cos(tau/20)+r*sin(angle))))
+        for k in range(segments):
+            angle = tau * k / segments
+            vertices.append((side*x, y + radius*r*cos(angle), hub+radius*r*sin(angle)))
     faces, colors = [], []
     for i, (_, _, pigment) in enumerate(profile[:-1]):
-        for k in range(10):
-            a, b = 10*i+k, 10*i+(k+1)%10
-            faces.append((a,b,b+10,a+10))
+        for k in range(segments):
+            a, b = segments*i+k, segments*i+(k+1)%segments
+            faces.append((a,b,b+segments,a+segments))
             colors.append(pigment)
-    for offset, pigment in [(0, "rubber"), (50, "metal")]:
-        for k in range(1, 9, 2):
+    outer = (segments*(len(profile)-1), accent if distant else "metal")
+    for offset, pigment in [outer] if distant else [(0, "rubber"), outer]:
+        for k in range(1, segments-1, 2):
             faces.append((offset,offset+k,offset+k+1,offset+k+2))
             colors.append(pigment)
     obj = part("Wheel", vertices, faces, colors)
-    obj.location = (side*.84, y, radius*cos(tau/20))
+    obj.location = (side*.84, y, hub)
     for vertex in obj.data.vertices:
         vertex.co -= obj.location
     obj["axle"] = y
     obj["side"] = side
 
 
-def cabin(back, front, roof_back, roof_front, base, top, width, roof_width, pigment):
+def cabin(back, front, roof_back, roof_front, base, top, width, roof_width, pigment, pillars=True):
     vertices = [(x, y, z) for z, w, rear, nose in [
         (base, width, back, front), (top, roof_width, roof_back, roof_front)]
         for y in (rear, nose) for x in (-w,w)]
     faces = [(0,1,5,4),(2,3,7,6),(0,2,6,4),(1,3,7,5),(4,5,7,6),(0,1,3,2)]
     part("Cabin", vertices, faces, ["glass","reflection","glass","glass",pigment,"dark"])
+    if not pillars:
+        return
     for side in (-1,1):
         for lower, upper in [(back,roof_back), (front,roof_front)]:
             points = [(side*width,lower,base),(side*(width-.055),lower,base),
@@ -150,7 +159,7 @@ def cabin(back, front, roof_back, roof_front, base, top, width, roof_width, pigm
                  [(0,1,2,3),(4,5,6,7),(0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7)], [pigment]*6)
 
 
-def car(truck):
+def car(truck, compact=False):
     main, lower, edge, stripe = ("red","wine","coral","cream") if truck else ("blue","navy","sky","gold")
     panels = ["dark", lower, edge, main, edge, lower]
     if truck:
@@ -186,7 +195,7 @@ def car(truck):
     box("Bumper",0,1.43,.20,1.57,.12,.105,"metal" if truck else "navy")
     for side in (-1,1):
         for y in (-.94,.94):
-            wheel(side,y,.395 if truck else .32,stripe)
+            wheel(side,y,.395 if truck else .32,stripe,compact)
         decal("Headlight",side*.55,1.402 if truck else 1.432,.53 if truck else .33,.28,.15 if truck else .09,"lamp","front")
         decal("Tail light",side*.5,-1.477,.5,.34,.1,"tail","rear")
         box("Side trim",side*.783,0,.35,.035,1.2,.12,"dark")
@@ -196,7 +205,31 @@ def car(truck):
         decal("Core",side*.31,-1.5,.275,.16,.07,"fire","rear")
 
 
-def export(name):
+def distant(truck):
+    # Same silhouette and paint as the game mesh in about a third of the faces.
+    # The glass shows the car from below, so the dark underside has to stay.
+    main, lower, edge, stripe = ("red","wine","coral","cream") if truck else ("blue","navy","sky","gold")
+    panels = ["dark", lower, edge, main, edge, lower]
+    if truck:
+        sections = [(-1.46,.75,.19,.52,.65,.12),(.48,.79,.17,.62,.75,.12),(1.45,.75,.2,.56,.69,.12)]
+        cabin(-.87,.49,-.77,.22,.69,1.28,.63,.56,"cream",pillars=False)
+        box("Roof",0,-.27,1.29,1.17,1.06,.065,"cream")
+        decal("Grille",0,1.47,.44,.83,.24,"dark","front")
+    else:
+        sections = [(-1.46,.73,.16,.48,.63,.14),(.49,.77,.14,.44,.59,.14),(1.45,.72,.14,.26,.41,.14)]
+        cabin(-.89,.53,-.53,.035,.59,1.02,.61,.46,"blue",pillars=False)
+        box("Wing",0,-1.33,.85,1.83,.26,.065,"navy")
+        for side in (-1,1):
+            decal("Wing tip",side*.93,-1.33,.87,.30,.16,"gold","side")
+    hull("Body", sections, [panels]*2, ["dark", main])
+    for side in (-1,1):
+        for y in (-.94,.94):
+            wheel(side,y,.395 if truck else .32,stripe,False,distant=True)
+        decal("Headlight",side*.55,1.48,.53 if truck else .33,.28,.15 if truck else .09,"lamp","front")
+        decal("Tail light",side*.5,-1.49,.5,.34,.1,"tail","rear")
+
+
+def export(name, compact=False):
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"
     for area in bpy.context.screen.areas:
@@ -210,12 +243,14 @@ def export(name):
     for obj in scene.objects:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = scene.objects["Body"]
+    if not compact:
+        bpy.ops.wm.save_as_mainfile(filepath=str(OUT / (name+".blend")), compress=True)
+        return
     bpy.ops.wm.obj_export(filepath=str(OUT / (name+".obj")), export_selected_objects=True,
                           forward_axis="NEGATIVE_Z", up_axis="Y", export_normals=False,
                           export_materials=False, export_uv=True)
     path = OUT / (name+".obj")
     path.write_text("mtllib paint.mtl\nusemtl Paint\n"+path.read_text())
-    bpy.ops.wm.save_as_mainfile(filepath=str(OUT / (name+".blend")), compress=True)
 
 
 def preview():
@@ -256,6 +291,17 @@ def preview():
 for name in ("raio","brasa"):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     paint = palette()
-    car(name == "brasa")
-    export(name)
-    preview()
+    if not GAME_ONLY:
+        car(name == "brasa")
+        export(name)
+        preview()
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        paint = palette()
+    car(name == "brasa", compact=True)
+    export(name, compact=True)
+
+for name in ("raio","brasa"):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    paint = palette()
+    distant(name == "brasa")
+    export(name+"_lod", compact=True)
