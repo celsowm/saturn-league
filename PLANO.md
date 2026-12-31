@@ -4,9 +4,11 @@ Jogo original de futebol com carros para Sega Saturn. A primeira partida será d
 
 ## Base técnica
 
-O protótipo de treino usa C11 e CMake com o pacote LibSaturn 0.2 instalado em `build/sdk`. A fonte fica em `../lib-saturn`, no commit `70402049` (branch `fix-clamped-face-culling`). O compilador SH-2 está em `../saturn-tools/bin`.
+O protótipo de treino usa C11 e CMake com o pacote LibSaturn 0.2 instalado em `build/sdk`. A fonte fica em `../lib-saturn`, no commit `d9c4f287`. O compilador SH-2 está em `../saturn-tools/bin`.
 
 Criar dois alvos. O executável de testes no computador recebe uma sequência de comandos por passo de simulação. O executável para Saturn usa `find_package(LibSaturn 0.2 CONFIG REQUIRED)`, `LibSaturn::Saturn` e `libsaturn_configure_executable`. Ambos compartilham as regras e a física. Só o alvo Saturn depende de vídeo, controle e áudio do console.
+
+Abertura: o disco inicia `src/intro.c` (vídeo da LibSaturn e tela de título com `assets/title/title.png`, convertida por `tools/title_screen.py`), que após START carrega o jogo de `GAME.BIN` com a tela de loading da LibSaturn.
 
 ## 1. Treino jogável
 

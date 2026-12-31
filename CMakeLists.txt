@@ -35,4 +35,28 @@ import_car_or_arena(raio_lod cars 7 assets/cars/paint.mtl assets/cars/paint.png)
 import_car_or_arena(brasa_lod cars 4 assets/cars/paint.mtl assets/cars/paint.png)
 libsaturn_configure_executable(league)
 libsaturn_add_binary(league)
-libsaturn_add_disc(league)
+
+# The disc boots the intro (movie and title screen), which then runs the game.
+add_executable(league_intro src/intro.c)
+add_custom_command(OUTPUT "${generated}/title_art.h"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/title_screen.py"
+            "${generated}/title_art.h"
+    DEPENDS tools/title_screen.py assets/title/title.png
+    VERBATIM)
+target_sources(league_intro PRIVATE "${generated}/title_art.h")
+target_include_directories(league_intro PRIVATE "${generated}")
+target_link_libraries(league_intro PRIVATE LibSaturn::Saturn)
+libsaturn_configure_executable(league_intro)
+libsaturn_add_binary(league_intro)
+
+find_file(LIBSATURN_INTRO_MOVIE libsaturn_intro.mov NO_DEFAULT_PATH REQUIRED
+    HINTS "${LibSaturn_DIR}/../../../share/libsaturn/assets/movies")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_CURRENT_BINARY_DIR}/root/LSINTRO.MOV"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/root"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/league.app.bin" "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${LIBSATURN_INTRO_MOVIE}" "${CMAKE_CURRENT_BINARY_DIR}/root/LSINTRO.MOV"
+    DEPENDS league "${LIBSATURN_INTRO_MOVIE}"
+    VERBATIM)
+libsaturn_add_disc(league_intro NAME league
+    ROOT_FILES "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_CURRENT_BINARY_DIR}/root/LSINTRO.MOV")
+add_custom_target(league_disc DEPENDS league_intro_disc)

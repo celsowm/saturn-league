@@ -6,6 +6,7 @@
 #include <saturn/fmt.h>
 #include <saturn/color.h>
 #include <saturn/vdp2_color_calc.h>
+#include <saturn/vdp2_color_offset.h>
 #include "background.h"
 #include "field_lines.h"
 #include "palette.h"
@@ -701,6 +702,11 @@ int main(void)
 {
     const sat_video_config_t video = {WIDTH,HEIGHT,SAT_VIDEO_AUTO,0};
     SAT_PANIC_IF_ERROR(sat_init(&video));
+    /* Black until the first frames are up: the intro leaves its title picture in
+       VRAM, which would show as noise while the game loads over it. */
+    static const sat_vdp2_color_offset_t black = {-255,-255,-255};
+    SAT_PANIC_IF_ERROR(sat_vdp2_color_offset_set(SAT_VDP2_COLOR_OFFSET_A,&black));
+    SAT_PANIC_IF_ERROR(sat_vdp2_color_offset_enable(SAT_VDP2_LAYER_ALL,SAT_VDP2_COLOR_OFFSET_A));
     SAT_PANIC_IF_ERROR(sat_vdp1_set_frame_mode(SAT_VDP1_FRAME_ON_SUBMIT));
     SAT_PANIC_IF_ERROR(sat_ascii_font_init_8x8_indexed8(&font,SAT_COLOR_WHITE,SAT_COLOR_BLACK,0));
     SAT_PANIC_IF_ERROR(sat_hud_init(&hud,&font,0,8*SCALE_X));
@@ -731,6 +737,7 @@ int main(void)
     sat_step_clock_t clock;
     sat_step_clock_init(&clock);
     int pending_jump[2] = {0};
+    unsigned hidden_frames = 3;
     for (;;) {
         sat_pad_state_t pad = {0};
         if (!sat_irq_active()) SAT_PANIC_IF_ERROR(sat_wait_vblank());
@@ -772,6 +779,8 @@ int main(void)
             if (goals != ball.orange + ball.blue) bot = (Bot){0};
         }
         draw();
+        if (hidden_frames && !--hidden_frames)
+            SAT_PANIC_IF_ERROR(sat_vdp2_color_offset_disable(SAT_VDP2_LAYER_ALL));
         SAT_PANIC_IF_ERROR(sat_end_frame());
     }
 }
