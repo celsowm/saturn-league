@@ -18,7 +18,7 @@ function(import_car_or_arena name folder bank)
     target_sources(league PRIVATE "${generated}/${name}.c" "${generated}/${name}.h")
 endfunction()
 
-add_executable(league src/main.c src/drive.c src/bot.c src/match.c src/background.c src/field_lines.c src/palette.c src/text.c src/disc.c)
+add_executable(league src/main.c src/drive.c src/bot.c src/match.c src/sway.c src/background.c src/field_lines.c src/palette.c src/text.c src/disc.c)
 add_custom_command(OUTPUT "${generated}/arena_art.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/arena_background.py"
             "${generated}/arena_art.h"

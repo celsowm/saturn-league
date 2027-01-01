@@ -18,6 +18,7 @@ A arena fechada tem 48 × 32 × 16 unidades, dois gols de 10 × 5 com profundida
 
 - **Direção** — esquerda e direita viram o carro, A freia e engata ré, B acelera, C salta, R ativa o turbo, L reduz a aderência para derrapar e X alterna a câmera. Ler o controle com `sat_input_poll` e distinguir ações contínuas de toques únicos.
 - **Condução nas paredes e no teto** — `src/drive.c` calcula a distância de cada roda até a arena, a compressão da suspensão, a força lateral e o torque. A malha do Blender e os planos de contato em `src/arena_profile.h` usam o mesmo perfil de `tools/arena_profile.py`. O teste `tests/drive_test.c` cobre voltas nos dois sentidos, salto do teto, frenagem, derrapagem e perda de aderência. Para a partida, incluir colisões com os gols e ajustar o controle no ar.
+- **Suspensão visível** — `src/sway.c` faz a carroceria balançar sobre as rodas: o nariz levanta ao acelerar e mergulha ao frear, o carro inclina nas curvas e afunda ao saltar e aterrissar. É só desenho, a física não lê esses valores. Vale para os carros com o modelo completo; os distantes e a tela dividida não balançam. Os modelos vêm de `tools/make_cars.py`, que recusa peças da carroceria dentro do espaço das rodas.
 - **Movimento** — usar Q16.16 e passos fixos de 1/60 s. Acumular o tempo dos campos de vídeo para manter a mesma duração em PAL e NTSC. Consumir cada toque de salto uma única vez, mesmo quando um quadro exige dois passos.
 - **Colisão** — representar o carro por uma caixa orientada e a bola por uma esfera. Testar `sat_sphere3_ccd_step` com paredes, traves e carro em movimento. A orientação da caixa fica fixa durante cada passo. Medir a diferença em curvas fechadas com `sat_sphere3_ccd_step_rotating`. Verificar `remaining`, `exhausted` e, na variante rotativa, `blocked_reason`. Limitar as tentativas de completar o passo e registrar casos incompletos.
 - **Gol** — verificar a passagem da esfera inteira pela abertura entre as traves e abaixo do travessão. Usar o trecho percorrido até cada impacto para distinguir um gol de um rebote. Somar um ponto, interromper a jogada e repor carro e bola no centro da disputa.
@@ -54,3 +55,10 @@ Manter a simulação no SH-2 principal. Se a preparação da cena ocupar boa par
 Testar dois controles com câmera compartilhada. Só avançar para tela dividida depois de medir duas vistas em uma jogada de pior caso e verificar a legibilidade da bola em cada metade. Para o teste, desenhar os dois pisos com VDP1 e medir o custo de duas projeções independentes.
 
 Depois da partida básica, experimentar rampas nas extremidades, direção no ar e segundo salto. Validar cada manobra com recuperação do carro e câmera estável antes de ampliar o campo ou incluir mais veículos.
+
+## Tela dividida (protótipo)
+
+- Só no modo 2 PLAYERS: uma vista em cima da outra, cada uma com câmera, gramado e turbo próprios, e um placar único na divisa.
+- O segundo SH-2 prepara o estádio da vista de baixo enquanto o primeiro desenha a de cima. As duas cenas dividem ao meio a memória da cena única.
+- Nesse modo saem a cidade do fundo (fica um céu em degradê), os reflexos, a animação das rodas e as linhas do campo repetidas em polígonos. Os carros usam os modelos simples.
+- Medido no Ymir: cerca de 25 fps numa partida inteira entre robôs, 21 com os dois carros virando e 18 com os dois nas paredes. O limite é o SH-2 mestre, não o VDP1.
