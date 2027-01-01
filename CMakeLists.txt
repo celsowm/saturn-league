@@ -5,6 +5,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(importer "${CMAKE_CURRENT_SOURCE_DIR}/../lib-saturn/tools/import_model.py")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/models")
 set(font_bank "${CMAKE_CURRENT_BINARY_DIR}/root/FONTS.BIN")
+set(backdrop "${CMAKE_CURRENT_BINARY_DIR}/root/BACKDROP.BIN")
 file(MAKE_DIRECTORY "${generated}")
 
 function(import_car_or_arena name folder bank)
@@ -18,10 +19,11 @@ function(import_car_or_arena name folder bank)
     target_sources(league PRIVATE "${generated}/${name}.c" "${generated}/${name}.h")
 endfunction()
 
-add_executable(league src/main.c src/drive.c src/bot.c src/match.c src/sway.c src/background.c src/field_lines.c src/palette.c src/text.c src/disc.c)
-add_custom_command(OUTPUT "${generated}/arena_art.h"
+add_executable(league src/main.c src/drive.c src/bot.c src/match.c src/sway.c src/background.c src/field_lines.c src/palette.c src/text.c src/disc.c src/music.c)
+add_custom_command(OUTPUT "${generated}/arena_art.h" "${backdrop}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/root"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/arena_background.py"
-            "${generated}/arena_art.h"
+            "${generated}/arena_art.h" "${backdrop}"
     DEPENDS tools/arena_background.py tools/pitch.py assets/stadium/future.png assets/stadium/robots.png
     VERBATIM)
 add_custom_command(OUTPUT "${font_bank}" "${generated}/game_fonts.h"
@@ -44,7 +46,7 @@ libsaturn_configure_executable(league)
 libsaturn_add_binary(league)
 
 # The disc boots the intro (movie and title screen), which then runs the game.
-add_executable(league_intro src/intro.c)
+add_executable(league_intro src/intro.c src/music.c)
 add_custom_command(OUTPUT "${generated}/title_art.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/title_screen.py"
             "${generated}/title_art.h"
@@ -76,5 +78,23 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_C
     VERBATIM)
 libsaturn_add_disc(league_intro NAME league
     ROOT_FILES "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_CURRENT_BINARY_DIR}/root/LSINTRO.MOV"
-               "${sound_bank}" "${font_bank}")
-add_custom_target(league_disc DEPENDS league_intro_disc)
+               "${sound_bank}" "${font_bank}" "${backdrop}")
+# The music goes after the data as CD audio: the menu theme on track 2, then
+# the match songs.
+set(tracks)
+foreach(song menu match1 match2 match3)
+    set(track "${CMAKE_CURRENT_BINARY_DIR}/music/${song}.pcm")
+    add_custom_command(OUTPUT "${track}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../lib-saturn/tools/convert_cd_audio.py"
+                --input "${CMAKE_CURRENT_SOURCE_DIR}/assets/music/${song}.mp3" --output "${track}"
+        DEPENDS "assets/music/${song}.mp3"
+        VERBATIM)
+    list(APPEND tracks "${track}")
+endforeach()
+set(disc "${CMAKE_CURRENT_BINARY_DIR}/disc/league")
+add_custom_target(league_disc
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_disc.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../lib-saturn/tools" "${disc}.iso" "${disc}.bin" "${disc}.cue" ${tracks}
+    DEPENDS ${tracks}
+    VERBATIM)
+add_dependencies(league_disc league_intro_disc)

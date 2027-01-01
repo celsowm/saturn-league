@@ -14,6 +14,8 @@
 #include "match.h"
 #include "floor.h"
 #include "sway.h"
+#include "disc.h"
+#include "music.h"
 #include "raio.h"
 #include "raio_lod.h"
 #include "brasa.h"
@@ -23,7 +25,7 @@
 /* Pixels are half as wide as tall. The HUD and the camera work in square
    320 x 224 units. */
 enum { WIDTH = 640, HEIGHT = 224, VIEW_WIDTH = 320, SCALE_X = WIDTH/VIEW_WIDTH, FACES = 1800 };
-enum { MATERIALS = 40 };
+enum { MATERIALS = 64 };
 /* Textures of the boards, in the order of stadium.obj. */
 enum { SIDE_BLUE = 4, SIDE_ORANGE = 5, SIGN_ORANGE = 6, SIGN_BLUE = 14 };
 enum { ARENA_FACES = STADIUM_FACE_COUNT + FLOOR_FACE_COUNT };
@@ -203,14 +205,19 @@ static void draw_clock(int center, int y)
 
 /* A band across the screen with a title and an optional line below it. It sits
    between the car and the far goal, where the ball bursts. */
+static void draw_banner_at(int top, const char *title, const char *line, TextStyle style, uint16_t ink)
+{
+    enum { TALL = 52 };
+    draw_box(0,top,VIEW_WIDTH,TALL,hud_inks[PANEL]);
+    draw_box(0,top,VIEW_WIDTH,2,ink);
+    draw_box(0,top + TALL - 2,VIEW_WIDTH,2,ink);
+    text_draw(TEXT_TITLE,style,title,WIDTH/2,top+4);
+    draw_label(line,VIEW_WIDTH/2,top+40,TEXT_WHITE);
+}
+
 static void draw_banner(const char *title, const char *line, TextStyle style, uint16_t ink)
 {
-    enum { TOP = 84, TALL = 52 };
-    draw_box(0,TOP,VIEW_WIDTH,TALL,hud_inks[PANEL]);
-    draw_box(0,TOP,VIEW_WIDTH,2,ink);
-    draw_box(0,TOP + TALL - 2,VIEW_WIDTH,2,ink);
-    text_draw(TEXT_TITLE,style,title,WIDTH/2,TOP+4);
-    draw_label(line,VIEW_WIDTH/2,TOP+40,TEXT_WHITE);
+    draw_banner_at(84,title,line,style,ink);
 }
 
 static void draw_rows(const char *const rows[], int count, int chosen, int left, int top)
@@ -257,7 +264,9 @@ static void draw_main_menu(void)
 /* The colours of whoever is ahead: above zero for the blue side. */
 static void draw_side_banner(int side, const char *title, const char *line)
 {
-    draw_banner(title,line,side > 0 ? TEXT_BLUE : TEXT_ORANGE,hud_inks[side > 0 ? TEAM_BLUE : TEAM_ORANGE]);
+    /* Under the scoreboard after a goal: the blast is in the middle. */
+    draw_banner_at(match.phase == GOAL && !split_screen() ? 32 : 84,title,line,side > 0 ? TEXT_BLUE : TEXT_ORANGE,
+                   hud_inks[side > 0 ? TEAM_BLUE : TEAM_ORANGE]);
 }
 
 static void draw_messages(void)
@@ -680,9 +689,13 @@ static void init_arena_batch(void)
     parallel_arena = 1;
 }
 
+/* Heights of the hubs of the two car models (tools/make_cars.py). */
+#define RAIO_HUB SAT_FX16(.399444)
+#define BRASA_HUB SAT_FX16(.427975)
+
 static void animate_wheels(Model *model, const Drive *driver, const sat_vec3_t *original, sat_fx16_t hub_y)
 {
-    /* The exported wheel hubs are at +/- .84, .304, +/- .94 in model space. */
+    /* The exported wheel hubs are at +/- .84, hub_y, +/- .94 in model space. */
     sat_fx16_t spin_sin[4], spin_cos[4], steer_sin[4], steer_cos[4];
     sat_fx16_t compression = 0;
     int contacts = 0;
@@ -703,8 +716,8 @@ static void animate_wheels(Model *model, const Drive *driver, const sat_vec3_t *
     for (unsigned i=0; i<model->mesh.vertex_count; ++i) {
         const sat_vec3_t source = original[i];
         if (sat_fx16_abs(source.x) < SAT_FX16(.67) ||
-            sat_fx16_abs(source.z) < SAT_FX16(.62) ||
-            sat_fx16_abs(source.z) > SAT_FX16(.94) + hub_y + SAT_FX16(.02) || source.y > 2*hub_y + SAT_FX16(.02)) {
+            sat_fx16_abs(sat_fx16_abs(source.z) - SAT_FX16(.94)) > hub_y + SAT_FX16(.02) ||
+            source.y > 2*hub_y + SAT_FX16(.02)) {
             /* The body: it rides on the springs. */
             model->mesh.vertices[i] = (sat_vec3_t){source.x, source.y + sway_rise(sway,source.x,source.z), source.z};
             continue;
@@ -1054,7 +1067,7 @@ static void draw_other_car(unsigned index, const sat_vec3_t *eye, const sat_mat4
         Model *model = blue ? (detail ? &distant_car : &car) : detail ? &distant_rival : &rival;
         if (detail == NEAR)
             animate_wheels(model,driver,blue ? raio_vertices : brasa_vertices,
-                           blue ? SAT_FX16(.304338) : SAT_FX16(.375667));
+                           blue ? RAIO_HUB : BRASA_HUB);
         sat_scene3d_instance_t instance = model->instance;
         instance.world = &matrix;
         instance.bounds = &bounds;
@@ -1082,6 +1095,9 @@ static sat_fx16_t follow_car(unsigned me, sat_vec3_t *eye, sat_vec3_t *target, s
             view_car.forward = own->launch_forward;
     }
     level_camera(&view_car.up);
+    /* Thrown by the goal: the camera does not tumble with the car. */
+    if (match.phase == GOAL && own->airborne && sat_vec3_length(&own->launch_up))
+        view_car.forward = own->launch_forward;
     if (rear_view[me]) {
         sat_vec3_scale(&view_car.forward, &own->forward, -SAT_FX16_ONE);
     } else if (track_ball[me]) {
@@ -1204,7 +1220,7 @@ static void draw_objects(const View *of)
         Model *model = &car;
         /* Half the size on a half: the simple cars will do. */
         if (part != WHOLE_SCREEN) model = me == BLUE ? &distant_car : &distant_rival;
-        else animate_wheels(model,own,raio_vertices,SAT_FX16(.304338));
+        else animate_wheels(model,own,raio_vertices,RAIO_HUB);
         model->instance.world = &car_matrix;
         draw_model(model);
         draw_boost(own);
@@ -1268,6 +1284,7 @@ static void start_match(MatchMode mode)
 {
     const int partner = match.partner && mode == TEAMS;
     match_start(&match,mode);
+    music_match(orbit);
     match.clock = match_minutes[menu.time]*MATCH_TICKS;
     match.partner = partner;
     menu.screen = PLAYING;
@@ -1283,6 +1300,7 @@ static void start_demo(void)
 static void open_main_menu(void)
 {
     menu.screen = MAIN_MENU;
+    music_menu();
     track_ball[0] = track_ball[1] = rear_view[0] = rear_view[1] = 0;
     start_demo();
 }
@@ -1361,6 +1379,7 @@ int main(void)
     init_football();
     open_main_menu();
     audio_init();
+    disc_play_music();
     sat_step_clock_t clock;
     sat_step_clock_init(&clock);
     int pending_jump[2] = {0};
@@ -1421,6 +1440,7 @@ int main(void)
         }
         if (menu.screen != PLAYING) audio_pause();
         else audio_update(&match,first.drift);
+        music_refresh();
         match.events = 0;
         draw();
         if (hidden_frames && !--hidden_frames)

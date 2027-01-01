@@ -1,10 +1,16 @@
 #include "disc.h"
+#include "music.h"
 #include <saturn/cd_mount.h>
 
 static sat_cd_block_t block;
 static sat_cd_device_t device;
 static sat_cdfs_volume_t volume;
 static int mounted;
+
+void disc_play_music(void)
+{
+    if (mounted) music_start(&block);
+}
 
 int disc_load(const char *name, void *target, uint32_t bytes)
 {

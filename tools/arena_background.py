@@ -115,7 +115,10 @@ output.extend(array("turf_palette", [
 ]))
 # End at the elevated rail, leaving room for the stands in the chase view.
 panorama = sky.tobytes()[:512*208] + bytes(i + city_count for i in robots.tobytes())
-output.extend(array("panorama", words(cells(panorama, 512))))
+# The city goes to the disc as it is: it is only needed until VRAM has it.
+city = cells(panorama, 512)
+Path(sys.argv[2]).write_bytes(city)
+output.append(f"enum {{ PANORAMA_BYTES = {len(city)} }};")
 turf_cells, turf_names = share_cells(*turf())
 if len(turf_cells) // 64 > 1700:
     raise ValueError(f"The pitch needs {len(turf_cells) // 64} cells; VRAM has room for 1700")

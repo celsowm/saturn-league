@@ -51,7 +51,7 @@ def setup():
         shader.inputs["Alpha"].default_value = opacity
         materials[name] = mat
     # A small shared palette for architectural parts.
-    colors = {"steel":"465778","dark":"142440","shadow":"091124","blue":"21bbfa",
+    colors = {"steel":"203753","dark":"142440","shadow":"091124","blue":"21bbfa",
               "orange":"fe6824","white":"d7e7ff","silver":"839bc0","roof":"233550"}
     image = bpy.data.images.new("structure",width=64,height=8,alpha=False)
     pixels = []
@@ -167,7 +167,7 @@ def shell():
             team = "orange" if y >= 0 else "blue"
             # Counterclockwise from the lower left, as a player sees it.
             a, b = (y+94,y) if side > 0 else (y,y+94)
-            mesh("Board",[(x,a,18),(x,b,18),(x,b,27),(x,a,27)],[(0,1,2,3)],"side_"+team)
+            mesh("Board",[(x,a,18),(x,b,18),(x,b,33),(x,a,33)],[(0,1,2,3)],"side_"+team)
     group("Flat floor")
     for y in range(-HALF_LENGTH, HALF_LENGTH, 47):
         for column in range(4):
@@ -181,11 +181,21 @@ def shell():
 
 def end_wall(name,angle,team):
     anchor = group(name,angle)
-    for lo,hi in [(-109,-33),(33,109)]:
+    flat = HALF_WIDTH - RADIUS
+    # Boards at the same height as the side ones, so they meet at the corners.
+    for lo,hi,base in [(-109,-33,(-flat,-33)),(33,109,(33,flat))]:
         # Stacked, not layered: the painter cannot order coplanar panels.
-        panel("Wall",lo,hi,188,0,188,17,"steel")
-        panel("LED",lo,hi,188,17,188,31,"sign_"+team)
-        panel("Light strip",lo,hi,188,31,188,33,team)
+        panel("Wall",base[0],base[1],188,0,188,RADIUS,"steel")
+        panel("LED",lo,hi,188,RADIUS,188,33,"sign_"+team)
+    # Below the boards the wall follows the curve of the side ramps, point by
+    # point, so nothing sticks out behind them.
+    ramp = [(x,h) for x,h,_ in profile() if x >= flat and h <= RADIUS]
+    ramp = sorted(set(ramp), key=lambda point: point[1])
+    for side in (-1,1):
+        for i in range(0,len(ramp)-1,2):
+            corners = [(flat,RADIUS)] + ramp[i:i+3]
+            vertices = [(side*x,188,h) for x,h in corners]
+            mesh("Corner",vertices if side > 0 else vertices[::-1],[(0,1,2,3)],"steel")
     panel("End wall",-109,109,188,33,188,36,"roof")
     for x in range(-109,109,109):
         for h in (36,58):

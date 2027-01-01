@@ -14,6 +14,7 @@
 #include <saturn/vdp2_layers.h>
 #include <saturn/video.h>
 
+#include "music.h"
 #include "title_art.h"
 
 enum {
@@ -113,8 +114,11 @@ int main(void)
 
     show_title();
     SAT_PANIC_IF_ERROR(sat_vdp2_color_offset_disable(SAT_VDP2_LAYER_ALL));
+    music_start(&block);
     wait_for_start();
 
+    /* The drive is needed for the game. */
+    music_stop();
     load_game();
     for (;;) {}
 }

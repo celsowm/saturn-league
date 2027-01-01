@@ -18,6 +18,7 @@ A arena fechada tem 48 × 32 × 16 unidades, dois gols de 10 × 5 com profundida
 
 - **Direção** — esquerda e direita viram o carro, A freia e engata ré, B acelera, C salta, R ativa o turbo, L reduz a aderência para derrapar e X alterna a câmera. Ler o controle com `sat_input_poll` e distinguir ações contínuas de toques únicos.
 - **Condução nas paredes e no teto** — `src/drive.c` calcula a distância de cada roda até a arena, a compressão da suspensão, a força lateral e o torque. A malha do Blender e os planos de contato em `src/arena_profile.h` usam o mesmo perfil de `tools/arena_profile.py`. O teste `tests/drive_test.c` cobre voltas nos dois sentidos, salto do teto, frenagem, derrapagem e perda de aderência. Para a partida, incluir colisões com os gols e ajustar o controle no ar.
+- **Memória** — a imagem da cidade fica no disco (`BACKDROP.BIN`) e espera na RAM baixa até ir para o VDP2, passando por um buffer pequeno porque o DMA não alcança essa RAM. Os carros usam uma textura por tom de pintura, no máximo 64 por modelo.
 - **Suspensão visível** — `src/sway.c` faz a carroceria balançar sobre as rodas: o nariz levanta ao acelerar e mergulha ao frear, o carro inclina nas curvas e afunda ao saltar e aterrissar. É só desenho, a física não lê esses valores. Vale para os carros com o modelo completo; os distantes e a tela dividida não balançam. Os modelos vêm de `tools/make_cars.py`, que recusa peças da carroceria dentro do espaço das rodas.
 - **Movimento** — usar Q16.16 e passos fixos de 1/60 s. Acumular o tempo dos campos de vídeo para manter a mesma duração em PAL e NTSC. Consumir cada toque de salto uma única vez, mesmo quando um quadro exige dois passos.
 - **Colisão** — representar o carro por uma caixa orientada e a bola por uma esfera. Testar `sat_sphere3_ccd_step` com paredes, traves e carro em movimento. A orientação da caixa fica fixa durante cada passo. Medir a diferença em curvas fechadas com `sat_sphere3_ccd_step_rotating`. Verificar `remaining`, `exhausted` e, na variante rotativa, `blocked_reason`. Limitar as tentativas de completar o passo e registrar casos incompletos.
@@ -34,7 +35,11 @@ Adicionar um segundo carro e um adversário que escolhe entre defender, intercep
 
 Resolver o contato entre os carros com `sat_obb3_contact` e separar os corpos antes do próximo passo. Testar disputas simultâneas pela bola com os dois carros na mesma consulta de colisão. Alternar os lados nos testes para detectar vantagem causada pela ordem dos carros.
 
+O gol explode: os carros a menos de 55 unidades da bola são arremessados para longe, sobem e giram, com mais força quanto mais perto (`blast` em `src/match.c`). A câmera não gira junto, e a faixa de GOAL! fica abaixo do placar para deixar ver.
+
 As regras ficam em `src/match.c`, sem vídeo nem áudio, e `tests/drive_test.c` simula partidas inteiras. A partida dura um minuto (`MATCH_TICKS`), com contagem de três segundos antes de cada saída. O gol para o relógio, explode a bola e comemora por dois segundos e meio. Empate leva à prorrogação, que acaba no primeiro gol. Cada saída dá meio tanque de turbo, de um total de oito segundos, e seis recargas no campo devolvem meio tanque e voltam após seis segundos. O som reage aos eventos de `Match`.
+
+A música é áudio de CD: `tools/build_disc.py` põe a trilha do título e do menu na faixa 2 e as três músicas de partida nas faixas 3 a 5, e `src/music.c` troca de faixa a cada partida ou revanche. Não gasta memória nem processador, mas qualquer leitura do disco a interrompe, então o carregamento é silencioso.
 
 O jogo abre no menu principal, sobre uma partida entre robôs (`demo` em `Match`) filmada por uma câmera que circula o campo. O menu escolhe o modo (1 contra 1, dois jogadores, 2 contra 2 ou treino) e a duração da partida (1, 2, 3 ou 5 minutos). Start abre a pausa, com continuar, reiniciar e voltar ao menu. No fim da partida, Start oferece revanche ou menu. O treino não tem relógio e mantém o tanque cheio.
 

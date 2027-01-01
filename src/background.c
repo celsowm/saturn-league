@@ -7,6 +7,10 @@
 #include <saturn/vdp2_layers.h>
 #include "arena_art.h"
 #include "arena_dimensions.h"
+#include "disc.h"
+
+/* The city, read from the disc once and kept out of the way. */
+static uint16_t panorama[PANORAMA_BYTES/2] __attribute__((section(".wram_l"), aligned(4)));
 
 /* RBG0 shows two maps. Set A is the turf, scaled line by line by a coefficient
    table; a line whose coefficient carries the B flag shows the city instead.
@@ -47,9 +51,24 @@ static uint32_t name(unsigned palette, unsigned cell)
     return (uint32_t)palette << 20 | (CELLS + cell*CELL_BYTES) / 32;
 }
 
+/* The library writes VRAM by DMA, which cannot read the low work RAM where the
+   city waits, so it goes through a small buffer. */
+static sat_result_t upload_city(void)
+{
+    enum { CHUNK = 1024 };
+    static uint16_t words[CHUNK] __attribute__((aligned(4)));
+    for (unsigned done = 0; done < PANORAMA_BYTES/2; done += CHUNK) {
+        const unsigned count = PANORAMA_BYTES/2 - done < CHUNK ? PANORAMA_BYTES/2 - done : CHUNK;
+        for (unsigned i = 0; i < count; ++i) words[i] = panorama[done + i];
+        const sat_result_t result = sat_vdp2_vram_write_words(CELLS/2 + done,words,count);
+        if (result != SAT_OK) return result;
+    }
+    return SAT_OK;
+}
+
 static sat_result_t upload_maps(void)
 {
-    sat_result_t result = sat_vdp2_vram_write_words(CELLS/2, panorama, sizeof(panorama)/2);
+    sat_result_t result = upload_city();
     if (result != SAT_OK) return result;
     result = sat_vdp2_vram_write_words(CELLS/2 + sizeof(panorama)/2, turf_cells, sizeof(turf_cells)/2);
     if (result != SAT_OK) return result;
@@ -125,6 +144,7 @@ static sat_result_t init_halves(void)
 
 sat_result_t background_init(void)
 {
+    if (!disc_load("BACKDROP.BIN",panorama,sizeof panorama)) return SAT_ERR_IO;
     sat_result_t result = sat_vdp2_palette_upload(background_palette, 256, CITY_PALETTE*256);
     if (result != SAT_OK) return result;
     result = sat_vdp2_palette_upload(turf_palette, sizeof(turf_palette)/2, TURF_PALETTE*256);

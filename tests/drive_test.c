@@ -354,6 +354,38 @@ static void match_rules(void)
     assert(match.phase == COUNTDOWN && match.clock == clock && match.ball.blue == 1);
     assert(match.ball.position.z == 0 && match.cars[BLUE].center.z == -SAT_FX16(70));
 
+    /* The goal throws the cars near it, not the ones far away, and they come
+       down again inside the arena. */
+    run(&match,&idle,&idle,COUNTDOWN_TICKS);
+    match.cars[BLUE].center.z = ARENA_HALF_LENGTH - SAT_FX16(12);
+    match.cars[BLUE].center.x = SAT_FX16(6);
+    match.cars[ORANGE].center.z = -SAT_FX16(70);
+    match.ball.position = (sat_vec3_t){0,BALL_RADIUS,ARENA_HALF_LENGTH};
+    match.ball.velocity = (sat_vec3_t){0,0,SAT_FX16(1)};
+    for (int i = 0; i < 8 && match.phase != GOAL; ++i) match_tick(&match,&idle,&idle);
+    assert(match.phase == GOAL);
+    assert(match.cars[BLUE].velocity.y > SAT_FX16(.15) && match.cars[BLUE].velocity.z < 0);
+    assert(match.cars[ORANGE].velocity.y <= 0);
+    sat_fx16_t highest = 0;
+    for (int i = 0; i < GOAL_TICKS - 1; ++i) {
+        match_tick(&match,&idle,&idle);
+        const Drive *thrown = &match.cars[BLUE];
+        if (thrown->center.y > highest) highest = thrown->center.y;
+        assert(sat_fx16_abs(thrown->center.x) <= ARENA_HALF_WIDTH);
+        assert(sat_fx16_abs(thrown->center.z) <= ARENA_HALF_LENGTH + SAT_FX16(23));
+        assert(thrown->center.y >= 0);
+    }
+    printf("Goal blast: %.1f high, lands %s\n",highest/65536.0,
+           match.cars[BLUE].airborne ? "NOT" : "on a surface");
+    assert(highest > SAT_FX16(5) && !match.cars[BLUE].airborne);
+    assert(match.cars[BLUE].up.y > SAT_FX16(.5));
+    match_start(&match,LOCAL);
+    run(&match,&idle,&idle,COUNTDOWN_TICKS);
+    match.ball.position = (sat_vec3_t){0,BALL_RADIUS,ARENA_HALF_LENGTH};
+    match.ball.velocity.z = SAT_FX16(1);
+    run(&match,&idle,&idle,5);
+    run(&match,&idle,&idle,GOAL_TICKS);
+
     /* The leader wins when the time is up. */
     run(&match,&idle,&idle,COUNTDOWN_TICKS + clock);
     assert(match.phase == OVER && match_leader(&match) == 1 && (match.events & EVENT_OVER));

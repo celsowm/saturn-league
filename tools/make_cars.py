@@ -19,21 +19,27 @@ COLORS = {
 }
 
 
+PAINT_HEIGHT = 72    # 64 x 72 stays within the 8192 texels the game recolours
+
+
 def color(hex_value):
     # Blender stores the pixels of an sRGB image as they are, without converting.
     return tuple(int(hex_value[i:i+2], 16) / 255 for i in (0, 2, 4))
 
 
+SHADES = (.44, .55, .66, .76, .86, .95, 1, 1)
+GLOSS = (0, 0, 0, 0, 0, 0, .16, .38)    # how far the top levels go to white
+
+
 def palette():
-    # Each 8x8 tile holds one painted surface at one of four light levels.
-    image = bpy.data.images.new("Paint", width=64, height=128, alpha=False)
+    # Each 8x4 tile holds one painted surface at one of eight light levels.
+    image = bpy.data.images.new("Paint", width=64, height=PAINT_HEIGHT, alpha=False)
     pixels = []
-    for y in range(128):
+    for y in range(PAINT_HEIGHT):
         for x in range(64):
-            slot = y // 8 * 8 + x // 8
-            base = color(list(COLORS.values())[slot // 4]) if slot < len(COLORS)*4 else (0, 0, 0)
-            shade = (.5, .7, .87, 1)[slot % 4]
-            pixels.extend([*(c * shade for c in base), 1])
+            row, shade = y // 4, x // 8
+            base = color(list(COLORS.values())[row]) if row < len(COLORS) else (0, 0, 0)
+            pixels.extend([*(c*SHADES[shade]*(1-GLOSS[shade]) + GLOSS[shade] for c in base), 1])
     image.pixels[:] = pixels
     image.filepath_raw = str(OUT / "paint.png")
     image.file_format = "PNG"
@@ -73,10 +79,10 @@ def part(name, vertices, faces, paints, facing=None):
     for face, pigment in zip(mesh.polygons, paints, strict=True):
         normal = face.normal
         light = normal.dot(Vector((-.44, -.32, .84)))
-        shade = 3 if pigment in ("lamp", "tail", "fire") else max(0, min(3, int(2.3 + light * 1.7)))
-        slot = list(COLORS).index(pigment) * 4 + shade
+        shade = 5 if pigment in ("lamp", "tail", "fire") else max(0, min(7, int(3.9 + light * 3.4)))
+        row = list(COLORS).index(pigment)
         for loop, (u, v) in zip(face.loop_indices, [(1,1), (7,1), (7,7), (1,7)]):
-            uv.data[loop].uv = ((slot % 8 * 8 + u) / 64, (slot // 8 * 8 + v) / 128)
+            uv.data[loop].uv = ((shade * 8 + u) / 64, (row * 4 + (1 if v == 1 else 3)) / PAINT_HEIGHT)
     return obj
 
 
@@ -124,189 +130,225 @@ def stripe_on(name, x, width, back, front, pigment):
          [(0,1,2,3)], [pigment], (0,0,1))
 
 
+RAIO_WHEEL, BRASA_WHEEL = .42, .45
+
+
 def wheel(side, y, radius, accent, compact, distant=False):
-    # Keep the tire outline and the contrast at the rim in the game mesh.
-    # The distant wheel is an open drum: tread plus one disc in a colour between
-    # the rubber and the rim.
-    profile = [(.68, 1, "tread"), (1, 1, "metal")] if distant else [(.68, 1, "tread"), (.995, 1, "rubber"), (1, .55, accent)] if compact else [
-        (.68, .91, "rubber"), (.75, 1, "tread"), (.94, 1, "rubber"),
-        (.995, .80, "rubber"), (.995, .55, accent), (1, .42, "metal")]
-    segments = 8 if compact or distant else 10
+    # An eight-sided tyre with one hubcap. Wheels are small on screen, so they
+    # stay cheap.
+    segments = 8
     hub = radius*cos(tau/20)
-    vertices = []
-    for x, r, _ in profile:
-        for k in range(segments):
-            angle = tau * k / segments
-            vertices.append((side*x, y + radius*r*cos(angle), hub+radius*r*sin(angle)))
-    faces, colors = [], []
-    for i, (_, _, pigment) in enumerate(profile[:-1]):
-        for k in range(segments):
-            a, b = segments*i+k, segments*i+(k+1)%segments
-            faces.append((a,b,b+segments,a+segments))
-            colors.append(pigment)
-    outer = (segments*(len(profile)-1), "metal")
-    for offset, pigment in [outer] if distant else [(0, "rubber"), outer]:
-        for k in range(1, segments-1, 2):
-            faces.append((offset,offset+k,offset+k+1,offset+k+2))
-            colors.append(pigment)
-    obj = part("Wheel", vertices, faces, colors)
-    obj.location = (side*.84, y, hub)
-    for vertex in obj.data.vertices:
-        vertex.co -= obj.location
-    obj["axle"] = y
-    obj["side"] = side
+
+    def ring(x, r, count=segments, turn=0):
+        return [(side*x, y + radius*r*cos(tau*k/count + turn), hub + radius*r*sin(tau*k/count + turn))
+                for k in range(count)]
+
+    vertices = ring(.68, 1) + ring(1.03, 1)
+    faces = [(k, (k+1)%segments, (k+1)%segments+segments, k+segments) for k in range(segments)]
+    colors = ["rubber" if distant else "tread"]*segments
+    for k in range(1, segments-1, 2):
+        faces.append((segments, segments+k, segments+k+1, segments+k+2))
+        colors.append("metal" if distant else "rubber")
+    objects = [part("Wheel", vertices, faces, colors)]
+    if not distant:
+        objects.append(part("Wheel cap", ring(1.05, .62, 4, tau/8), [(0,1,2,3)], ["silver"], (side,0,0)))
+    for item in objects:
+        item["axle"] = y
+        item["side"] = side
 
 
-def cabin(back, front, roof_back, roof_front, base, top, width, roof_width, pigment, pillars=True):
-    vertices = [(x, y, z) for z, w, rear, nose in [
-        (base, width, back, front), (top, roof_width, roof_back, roof_front)]
-        for y in (rear, nose) for x in (-w,w)]
-    faces = [(0,1,5,4),(2,3,7,6),(0,2,6,4),(1,3,7,5),(4,5,7,6),(0,1,3,2)]
-    part("Cabin", vertices, faces, ["glass","reflection","glass","glass",pigment,"dark"])
-    if not pillars:
+def arch(side, y, radius, top, pigment, edge, lod=False):
+    # A flare hugging the top of one wheel. The game turns whatever is in the
+    # wheel's space, so it stays above the tyre.
+    near, far = radius + .045, radius + .12
+    inner, outer = .62, 1.07
+    low = top - .34
+    outline = [(-far, low), (-near*.62, top), (near*.62, top), (far, low)]
+    points = [(side*x, y+dy, z) for dy, z in outline for x in (inner, outer)]
+    part("Fender", points, [(0,1,3,2), (2,3,5,4), (4,5,7,6)], [pigment]*3, (0,0,1))
+    if lod:
         return
-    for side in (-1,1):
-        for lower, upper in [(back,roof_back), (front,roof_front)]:
-            points = [(side*width,lower,base),(side*(width-.055),lower,base),
-                      (side*(roof_width-.055),upper,top),(side*roof_width,upper,top)]
-            shift = .045 if lower == back else -.045
-            part("Pillar", points+[(x,y+shift,z) for x,y,z in points],
-                 [(0,1,2,3),(4,5,6,7),(0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7)], [pigment]*6)
+    under = [(-far+.09, low), (-near*.58, top-.10), (near*.58, top-.10), (far-.09, low)]
+    band = [(side*outer, y+dy, z) for dy, z in outline] + [(side*outer, y+dy, z) for dy, z in under]
+    part("Fender lip", band, [(i, i+1, i+5, i+4) for i in range(3)], [edge]*3, (side,0,0))
 
 
-def fender(side, y, inner, outer, low, high, reach, top, edge, flat=False):
-    # An arch over one wheel. Its vertices stay above the tyre: the game turns
-    # whatever sits in the wheel's space along with the wheel.
-    if flat:
-        spine = [(y-reach, low), (y+reach, low)]
-        points = [(side*x, v, high) for v, _ in spine for x in (inner, outer)]
-        part("Fender", points, [(0,1,3,2)], [top], (0,0,1))
-        part("Fender side", [(side*outer,y-reach,high),(side*outer,y+reach,high),
-                             (side*outer,y+reach,low),(side*outer,y-reach,low)], [(0,1,2,3)], [edge], (side,0,0))
-        return
-    spine = [(y-reach, low), (y-reach*.55, high), (y+reach*.55, high), (y+reach, low)]
-    points = [(side*x, v, z) for v, z in spine for x in (inner, outer)]
-    part("Fender", points, [(0,1,3,2),(2,3,5,4),(4,5,7,6)], [top]*3, (0,0,1))
-    part("Fender side", [(side*outer,v,z) for v, z in spine], [(0,1,2,3)], [edge], (side,0,0))
-
-
-def check_wheel_space(hub):
+def check_wheel_space(radius):
     # Must match the test in animate_wheels (src/main.c).
+    hub = radius*cos(tau/20)
     for obj in bpy.context.scene.collection.objects:
         if obj.name.startswith("Wheel"):
             continue
         for vertex in obj.data.vertices:
             x, y, z = obj.matrix_world @ vertex.co
-            if abs(x) >= .67 and .62 <= abs(y) <= .94 + hub + .02 and z <= 2*hub + .02:
+            if abs(x) >= .67 and abs(abs(y) - .94) <= hub + .02 and z <= 2*hub + .02:
                 raise SystemExit(f"{obj.name} reaches into a wheel: {x:.2f} {y:.2f} {z:.2f}")
+
+
+def shell(name, sections, panels, caps):
+    # A lofted body, rear to nose. Each section is (y, floor, [(x, z) x 3]):
+    # the side at the sill, at the shoulder and the edge of the top.
+    vertices = []
+    for y, floor, (sill, shoulder, top) in sections:
+        half = [(sill[0], floor), sill, shoulder, top]
+        vertices.extend((x, y, z) for x, z in half)
+        vertices.extend((-x, y, z) for x, z in reversed(half))
+    ring = 8
+    pigments = [panels[1], panels[2], panels[3], panels[4], panels[3], panels[2], panels[1], panels[0]]
+    faces, colors = [], []
+    for i in range(len(sections)-1):
+        for j in range(ring):
+            a, b = ring*i+j, ring*i+(j+1)%ring
+            faces.append((a, b, b+ring, a+ring))
+            colors.append(pigments[j])
+    for offset, pigment in [(0, caps[0]), (ring*(len(sections)-1), caps[1])]:
+        faces.extend([(offset+0, offset+1, offset+6, offset+7), (offset+1, offset+2, offset+5, offset+6),
+                      (offset+2, offset+3, offset+4, offset+5)])
+        colors.extend([pigment]*3)
+    part(name, vertices, faces, colors)
+
+
+def canopy(sections, roof, pillar):
+    # The greenhouse, rear to nose: (y, z of the base, half width at the base,
+    # z of the top, half width of the top).
+    vertices = []
+    for y, low, wide, high, narrow in sections:
+        vertices.extend([(wide, y, low), (narrow, y, high), (-narrow, y, high), (-wide, y, low)])
+    faces, colors = [], []
+    last = len(sections)-2
+    for i in range(len(sections)-1):
+        a, b = 4*i, 4*i+4
+        faces.extend([(a, a+1, b+1, b), (a+1, a+2, b+2, b+1), (a+2, a+3, b+3, b+2)])
+        top = "reflection" if i == last else "glass" if i == 0 else roof
+        colors.extend(["glass", top, "glass"])
+    part("Cabin", vertices, faces, colors)
+    # Painted pillars over the corners of the windscreen.
+    (y0, low0, wide0, high0, narrow0), (y1, low1, wide1, high1, narrow1) = sections[-2], sections[-1]
+    for side in (-1,1):
+        part("Pillar", [(side*(narrow0+.004), y0, high0+.006), (side*(narrow0-.07), y0, high0+.006),
+                        (side*(wide1-.08), y1, low1+.006), (side*(wide1+.004), y1, low1+.006)],
+             [(0,1,2,3)], [pillar], (0,0,1))
 
 
 # The game's painter sorts faces in coarse depth steps, and the later face wins
 # a tie. Build the body first and the trim that sits on it afterwards.
 def car(truck, compact=False):
     (truck_body if truck else sports_body)()
-    radius = .395 if truck else .32
+    radius = BRASA_WHEEL if truck else RAIO_WHEEL
     for side in (-1,1):
         for y in (-.94,.94):
             wheel(side,y,radius,"cream" if truck else "gold",compact)
         for y in (-.94,.94):
             if truck:
-                fender(side,y,.60,1.04,.81,.97,.47,"coral","wine")
+                arch(side,y,radius,1.04,"red","dark")
             else:
-                fender(side,y,.58,1.01,.66,.80,.43,"sky","navy")
-    check_wheel_space(radius*cos(tau/20))
+                arch(side,y,radius,.95,"blue","navy")
+    check_wheel_space(radius)
 
 
 def sports_body():
-    panels = ["dark","navy","sky","blue","sky","navy"]
-    sections = [(-1.42,.66,.18,.52,.66,.14),(-.62,.66,.14,.52,.68,.14),
-                (.55,.66,.14,.46,.60,.14),(1.45,.66,.14,.24,.36,.14)]
-    hull("Body", sections, [panels]*3, ["navy","blue"])
+    # A low wedge: the nose dips between the front arches and the tail kicks up.
+    shell("Body", [
+        (-1.46, .30, ((.60,.40), (.62,.70), (.46,.80))),
+        (-1.00, .24, ((.62,.38), (.64,.76), (.48,.84))),
+        (-.52, .17, ((.64,.34), (.66,.68), (.50,.76))),
+        (-.46, .15, ((.86,.30), (.84,.54), (.54,.70))),
+        (.40, .15, ((.86,.30), (.82,.50), (.52,.66))),
+        (.52, .17, ((.64,.34), (.66,.58), (.48,.66))),
+        (1.00, .20, ((.64,.34), (.64,.50), (.44,.58))),
+        (1.56, .17, ((.60,.24), (.56,.32), (.38,.36))),
+    ], ["dark","navy","blue","sky","blue"], ["navy","blue"])
+    canopy([(-1.00, .80, .46, .83, .34), (-.52, .74, .54, 1.12, .36), (.02, .68, .54, 1.12, .36),
+            (.66, .61, .50, .63, .40)], "blue", "navy")
+    stripe_on("Roof stripe",0,.26,(-.50,1.126),(.00,1.126),"cream")
+    stripe_on("Hood stripe",0,.30,(.70,.655),(1.00,.595),"cream")
+    stripe_on("Nose stripe",0,.30,(1.00,.595),(1.53,.382),"cream")
     for side in (-1,1):
-        box("Side pod",side*.75,0,.33,.24,1.10,.28,"navy")
-        stripe_on("Pod top",side*.755,.25,(-.55,.476),(.55,.476),"sky")
-        decal("Side stripe",side*.872,0,.34,.96,.09,"gold","side")
-    cabin(-.80,.55,-.46,.02,.62,1.01,.50,.37,"navy")
-    box("Roof",0,-.22,1.025,.78,.54,.045,"blue")
-    stripe_on("Roof stripe",0,.30,(-.49,1.052),(.05,1.052),"cream")
-    stripe_on("Hood stripe",0,.34,(.57,.603),(1.42,.372),"cream")
-    stripe_on("Deck stripe",0,.34,(-1.40,.667),(-.84,.682),"cream")
-    box("Splitter",0,1.47,.15,1.72,.18,.06,"gold")
-    box("Rear fascia",0,-1.44,.40,1.28,.07,.38,"navy")
-    box("Diffuser",0,-1.45,.17,1.40,.12,.08,"dark")
+        decal("Side stripe",side*.868,-.03,.39,.80,.09,"gold","side")
+        box("Splitter tip",side*.66,1.53,.17,.40,.20,.06,"gold")
+        box("Wing support",side*.34,-1.30,.92,.08,.14,.30,"dark")
+        box("Wing tip",side*.94,-1.40,1.08,.07,.38,.26,"gold")
+    box("Splitter",0,1.52,.15,.96,.16,.06,"dark")
+    box("Diffuser",0,-1.48,.28,1.16,.10,.10,"dark")
+    box("Wing",0,-1.40,1.08,1.84,.34,.075,"sky")
     for side in (-1,1):
-        box("Wing support",side*.40,-1.26,.80,.08,.14,.30,"dark")
-        box("Wing tip",side*.98,-1.34,.96,.07,.40,.24,"gold")
-    box("Wing",0,-1.34,.97,1.90,.34,.075,"sky")
-    for side in (-1,1):
-        decal("Headlight",side*.38,1.452,.29,.30,.09,"lamp","front")
-        box("Thruster",side*.33,-1.49,.29,.36,.08,.22,"silver")
-        decal("Nozzle",side*.33,-1.532,.29,.28,.16,"dark","rear")
-        decal("Core",side*.33,-1.535,.29,.17,.09,"fire","rear")
-    decal("Tail light",0,-1.477,.51,1.16,.10,"tail","rear")
+        decal("Headlight",side*.34,1.562,.30,.28,.09,"lamp","front")
+        box("Thruster",side*.32,-1.50,.47,.40,.12,.26,"silver")
+        decal("Nozzle",side*.32,-1.562,.47,.30,.18,"dark","rear")
+        decal("Core",side*.32,-1.565,.47,.19,.11,"fire","rear")
+    decal("Tail light",0,-1.466,.69,1.04,.09,"tail","rear")
 
 
 def truck_body():
-    panels = ["dark","wine","coral","red","coral","wine"]
-    sections = [(-1.43,.66,.27,.66,.78,.10),(-.60,.66,.24,.70,.84,.10),
-                (.55,.66,.24,.70,.84,.10),(1.40,.66,.28,.60,.74,.10)]
-    hull("Body", sections, [panels]*3, ["wine","red"])
+    # A short, tall muscle pickup: blunt nose, upright cab and an open bed.
+    shell("Body", [
+        (-1.46, .32, ((.60,.44), (.64,.82), (.54,.90))),
+        (-.52, .24, ((.64,.38), (.66,.80), (.56,.90))),
+        (-.46, .20, ((.88,.34), (.86,.66), (.62,.86))),
+        (.46, .20, ((.88,.34), (.86,.66), (.62,.86))),
+        (.54, .24, ((.64,.38), (.66,.76), (.54,.88))),
+        (1.20, .26, ((.64,.40), (.66,.70), (.52,.84))),
+        (1.52, .30, ((.60,.38), (.60,.62), (.48,.70))),
+    ], ["dark","wine","red","coral","red"], ["wine","red"])
+    canopy([(-.56, .88, .58, .90, .50), (-.46, .88, .60, 1.46, .48), (.18, .88, .60, 1.46, .48),
+            (.62, .86, .58, .88, .52)], "cream", "cream")
+    stripe_on("Roof stripe",0,.32,(-.44,1.468),(.16,1.468),"red")
+    stripe_on("Hood stripe",0,.32,(.68,.884),(1.18,.848),"cream")
+    stripe_on("Bed",0,.96,(-1.40,.905),(-.62,.912),"dark")
     for side in (-1,1):
-        box("Step",side*.76,0,.34,.24,1.08,.16,"metal")
-        decal("Side stripe",side*.663,0,.57,1.10,.10,"cream","side")
-    cabin(-.55,.60,-.47,.30,.82,1.36,.58,.51,"cream")
-    box("Roof",0,-.09,1.385,1.08,.82,.07,"cream")
-    stripe_on("Roof stripe",0,.32,(-.48,1.425),(.30,1.425),"red")
-    box("Bed",0,-1.02,.825,1.02,.72,.04,"dark")
-    for side in (-1,1):
-        box("Bed rail",side*.56,-1.02,.86,.12,.74,.12,"red")
-        box("Stack",side*.48,-.70,1.10,.13,.13,.56,"silver")
-        box("Roof light",side*.34,.22,1.47,.28,.14,.11,"lamp")
-    box("Roll bar",0,-1.28,1.04,1.16,.09,.09,"silver")
-    for side in (-1,1):
-        box("Roll post",side*.54,-1.28,.92,.09,.09,.22,"silver")
-    box("Intake",0,1.00,.86,.52,.50,.14,"dark")
-    box("Grille",0,1.42,.50,.86,.06,.30,"dark")
+        decal("Side stripe",side*.874,0,.50,.86,.11,"cream","side")
+        box("Bed rail",side*.52,-1.02,.94,.13,.84,.12,"red")
+        box("Stack",side*.46,-.70,1.16,.14,.14,.58,"silver")
+        box("Roof light",side*.34,.14,1.53,.28,.14,.11,"lamp")
+        box("Roll post",side*.52,-1.34,1.02,.10,.10,.24,"silver")
+    box("Roll bar",0,-1.34,1.16,1.14,.10,.10,"silver")
+    box("Intake",0,.92,.93,.52,.44,.14,"dark")
+    box("Grille",0,1.54,.48,.86,.06,.26,"dark")
     for x in (-.28,-.09,.09,.28):
-        decal("Grille bar",x,1.452,.50,.06,.26,"silver","front")
-    box("Bumper",0,1.46,.28,1.66,.14,.14,"metal")
-    box("Rear fascia",0,-1.45,.56,1.28,.07,.36,"wine")
-    box("Rear bumper",0,-1.50,.30,1.60,.12,.13,"metal")
+        decal("Grille bar",x,1.572,.48,.06,.22,"silver","front")
+    box("Bumper",0,1.56,.28,1.30,.14,.14,"metal")
+    box("Rear bumper",0,-1.52,.40,1.30,.12,.15,"metal")
     for side in (-1,1):
-        decal("Headlight",side*.52,1.452,.52,.20,.18,"lamp","front")
-        decal("Tail light",side*.46,-1.487,.62,.30,.14,"tail","rear")
-        decal("Core",side*.30,-1.562,.30,.20,.08,"fire","rear")
+        decal("Headlight",side*.44,1.524,.62,.20,.12,"lamp","front")
+        decal("Tail light",side*.44,-1.466,.70,.28,.16,"tail","rear")
+        box("Thruster",side*.28,-1.58,.40,.30,.08,.20,"dark")
+        decal("Core",side*.28,-1.625,.40,.18,.10,"fire","rear")
 
 
 def distant(truck):
-    # Same silhouette and paint as the game mesh in about a third of the faces.
-    radius = .395 if truck else .32
+    # The same silhouette and paint in about a third of the faces.
+    radius = BRASA_WHEEL if truck else RAIO_WHEEL
     if truck:
-        panels = ["dark","wine","coral","red","coral","wine"]
-        sections = [(-1.46,.66,.27,.66,.78,.10),(-.10,.66,.24,.70,.84,.10),(1.45,.66,.28,.60,.74,.10)]
-        hull("Body", sections, [panels]*2, ["wine","red"])
-        cabin(-.55,.60,-.47,.30,.82,1.38,.58,.51,"cream",pillars=False)
-        box("Roof",0,-.09,1.39,1.08,.82,.07,"cream")
-        box("Roll bar",0,-1.28,1.00,1.16,.09,.16,"silver")
+        shell("Body", [
+            (-1.46, .32, ((.60,.44), (.64,.82), (.54,.90))),
+            (0, .20, ((.66,.34), (.66,.72), (.58,.88))),
+            (1.52, .30, ((.60,.38), (.60,.62), (.48,.70))),
+        ], ["dark","wine","red","coral","red"], ["wine","red"])
+        canopy([(-.56, .88, .58, .90, .50), (-.46, .88, .60, 1.46, .48), (.18, .88, .60, 1.46, .48),
+                (.62, .86, .58, .88, .52)], "cream", "cream")
+        box("Roll bar",0,-1.34,1.08,1.14,.10,.22,"silver")
     else:
-        panels = ["dark","navy","sky","blue","sky","navy"]
-        sections = [(-1.46,.66,.18,.52,.66,.14),(.10,.66,.14,.50,.64,.14),(1.45,.66,.14,.24,.36,.14)]
-        hull("Body", sections, [panels]*2, ["navy","blue"])
-        cabin(-.80,.55,-.46,.02,.62,1.03,.50,.37,"blue",pillars=False)
-        box("Wing",0,-1.34,.97,1.90,.34,.075,"sky")
+        shell("Body", [
+            (-1.46, .30, ((.60,.40), (.62,.70), (.46,.80))),
+            (0, .15, ((.66,.30), (.66,.52), (.50,.68))),
+            (1.56, .17, ((.60,.24), (.56,.32), (.38,.36))),
+        ], ["dark","navy","blue","sky","blue"], ["navy","blue"])
+        canopy([(-1.00, .80, .46, .83, .34), (-.52, .74, .54, 1.12, .36), (.02, .68, .54, 1.12, .36),
+                (.66, .61, .50, .63, .40)], "blue", "navy")
+        box("Wing",0,-1.40,1.08,1.84,.34,.075,"sky")
         for side in (-1,1):
-            decal("Wing tip",side*1.01,-1.34,.96,.40,.24,"gold","side")
+            decal("Wing tip",side*.975,-1.40,1.08,.38,.26,"gold","side")
     for side in (-1,1):
         for y in (-.94,.94):
             wheel(side,y,radius,"cream" if truck else "gold",False,distant=True)
         for y in (-.94,.94):
             if truck:
-                fender(side,y,.60,1.04,.81,.93,.47,"coral","wine",flat=True)
+                arch(side,y,radius,1.04,"red","dark",lod=True)
             else:
-                fender(side,y,.58,1.01,.66,.74,.43,"sky","navy",flat=True)
-        decal("Headlight",side*.38 if not truck else side*.52,1.48,.29 if not truck else .52,.28,.12,"lamp","front")
-        decal("Tail light",side*.42,-1.49,.51 if not truck else .62,.40,.11,"tail","rear")
-    check_wheel_space(radius*cos(tau/20))
+                arch(side,y,radius,.95,"blue","navy",lod=True)
+        decal("Headlight",side*(.44 if truck else .34),1.58,.62 if truck else .30,.26,.12,"lamp","front")
+        decal("Tail light",side*.40,-1.48,.70 if truck else .64,.40,.12,"tail","rear")
+    check_wheel_space(radius)
 
 
 def export(name, compact=False):

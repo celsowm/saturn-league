@@ -7,3 +7,8 @@
 - `cheer`: trecho de [Goal!](https://freesound.org/s/189821/), de blaukreuz, CC0.
 
 Os recortes estão em mono, 22050 Hz. `tools/make_sounds.py` gera o banco do disco.
+
+## Música
+
+- `assets/music/menu.mp3` — "Full Throttle Standoff", gerada com IA pelo autor do projeto. Toca no PRESS START e no menu principal.
+- `assets/music/match1.mp3` a `match3.mp3` — "Championship Sprint", "Overdrive Kickoff" e "Victory Lineup", geradas com IA pelo autor do projeto. Uma por partida, em rodízio.

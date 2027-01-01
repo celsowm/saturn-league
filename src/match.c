@@ -105,6 +105,42 @@ static void run_clock(Match *match)
     }
 }
 
+/* The goal goes off: cars near it are thrown away from the ball, up and
+   spinning, harder the closer they are. */
+static void blast(Match *match)
+{
+    const sat_fx16_t reach = SAT_FX16(55);
+    for (unsigned i = 0; i < match->car_count; ++i) {
+        Drive *car = &match->cars[i];
+        sat_vec3_t away;
+        sat_vec3_sub(&away,&car->center,&match->ball.position);
+        if (sat_fx16_abs(away.x) >= reach || sat_fx16_abs(away.z) >= reach) continue;
+        away.y = 0;
+        const sat_fx16_t distance = sat_vec3_length(&away);
+        if (distance >= reach) continue;
+        /* A car on the very spot goes back into the pitch. */
+        if (distance < SAT_FX16(.5))
+            away = (sat_vec3_t){0, 0, match->ball.position.z > 0 ? -SAT_FX16_ONE : SAT_FX16_ONE};
+        else
+            sat_vec3_normalize(&away,&away);
+        /* Never less than a third inside the reach. */
+        const sat_fx16_t force = SAT_FX16_ONE - sat_fx16_mul(sat_fx16_div(distance,reach),SAT_FX16(.66));
+        car->velocity.x += sat_fx16_mul(away.x,sat_fx16_mul(force,SAT_FX16(.9)));
+        car->velocity.z += sat_fx16_mul(away.z,sat_fx16_mul(force,SAT_FX16(.9)));
+        car->velocity.y += sat_fx16_mul(force,SAT_FX16(.32));
+        /* Nose over tail, away from the blast. */
+        car->angular.x += sat_fx16_mul(away.z,sat_fx16_mul(force,SAT_FX16(.2)));
+        car->angular.z -= sat_fx16_mul(away.x,sat_fx16_mul(force,SAT_FX16(.2)));
+        car->angular.y += i % 2 ? SAT_FX16(.05) : -SAT_FX16(.05);
+        /* As after a jump: the wheels let go, and the camera stays level. */
+        car->launch_up = (sat_vec3_t){0, SAT_FX16_ONE, 0};
+        car->launch_forward = car->forward;
+        car->jump_window = 60;
+        car->pitch_ready = 0;
+        car->airborne = 1;
+    }
+}
+
 static void play(Match *match)
 {
     if (match->timer) --match->timer;
@@ -117,6 +153,7 @@ static void play(Match *match)
         match->phase = GOAL;
         match->timer = GOAL_TICKS;
         match->events |= EVENT_GOAL;
+        blast(match);
     } else if (match->mode != PRACTICE) {
         run_clock(match);
     }
