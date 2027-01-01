@@ -15,7 +15,8 @@ enum {
     CITY_NAMES = 0x20000, TURF_NAMES = 0x24000,
     CELLS = 0x40000, CELL_BYTES = 64,
     CITY_PALETTE = 1, TURF_PALETTE = 2,
-    LINES = 224, SIZE = 512, PAGE = 64, ART_TOP = 80/8,
+    LINES = 224, SIZE = 512, PAGE = 64, PAGE_BYTES = 0x4000, ART_TOP = 80/8,
+    PITCH_COLUMNS = 2, PITCH_ROWS = 3, PLAIN_PAGE = PITCH_COLUMNS*PITCH_ROWS,
     CITY_CELLS = sizeof(panorama)/CELL_BYTES, TURF_CELLS = sizeof(turf_cells)/CELL_BYTES,
     ART_BOTTOM = ART_TOP + CITY_CELLS/PAGE,
     ABOVE = CITY_CELLS + TURF_CELLS, BELOW = ABOVE + 1
@@ -56,7 +57,6 @@ static sat_result_t upload_maps(void)
     result = sat_vdp2_vram_write_words((CELLS + ABOVE*CELL_BYTES)/2, flat, CELL_BYTES);
     if (result != SAT_OK) return result;
 
-    enum { TURF_COLUMNS = 32, TURF_ROWS = TURF_CELLS / TURF_COLUMNS };
     for (unsigned y = 0; y < PAGE; ++y) {
         uint32_t row[PAGE];
         for (unsigned x = 0; x < PAGE; ++x)
@@ -64,10 +64,19 @@ static sat_result_t upload_maps(void)
                                         : (y - ART_TOP)*PAGE + x);
         result = write_names(CITY_NAMES, row, y);
         if (result != SAT_OK) return result;
-        for (unsigned x = 0; x < PAGE; ++x)
-            row[x] = name(TURF_PALETTE, CITY_CELLS + y%TURF_ROWS*TURF_COLUMNS + x%TURF_COLUMNS);
-        result = write_names(TURF_NAMES, row, y);
-        if (result != SAT_OK) return result;
+        /* The last page is bare grass, for the space behind the goal lines. */
+        for (unsigned page = 0; page <= PLAIN_PAGE; ++page) {
+            const unsigned line = page == PLAIN_PAGE ? y : page/PITCH_COLUMNS*PAGE + y;
+            const uint16_t *cell = &turf_names[line*PITCH_COLUMNS*PAGE];
+            if (page < PLAIN_PAGE) cell += page%PITCH_COLUMNS*PAGE;
+            for (unsigned x = 0; x < PAGE; ++x) {
+                const unsigned code = cell[page == PLAIN_PAGE ? x%16 : x];
+                /* The top two bits mirror the cell. */
+                row[x] = name(TURF_PALETTE, CITY_CELLS + (code & 0x3fffu)) | (code & 0xc000u) << 16;
+            }
+            result = write_names(TURF_NAMES + page*PAGE_BYTES, row, y);
+            if (result != SAT_OK) return result;
+        }
     }
     return SAT_OK;
 }
@@ -96,7 +105,8 @@ sat_result_t background_init(void)
     config.coefficients_a.enabled = 1;
     config.map_b.plane_pages_x = config.map_b.plane_pages_y = 1;
     for (unsigned i = 0; i < 16; ++i) {
-        config.plane_address[i] = TURF_NAMES;
+        const unsigned page = i/4 < PITCH_ROWS ? i/4*PITCH_COLUMNS + i%PITCH_COLUMNS : PLAIN_PAGE;
+        config.plane_address[i] = TURF_NAMES + page*PAGE_BYTES;
         config.map_b.plane_address[i] = CITY_NAMES;
     }
     config.table_address = TABLES;
@@ -113,8 +123,10 @@ int background_place_turf(const sat_mat4_t *view, const sat_vec3_t *eye,
     if (eye->y >= SAT_FX16(18) || sat_fx16_abs(eye->z) > ARENA_HALF_LENGTH) return 0;
     static const sat_vdp2_floor_t floor = {
         .width = SIZE*5/8, .height = LINES,
-        /* 64 dots for each 11.75-unit mowing stripe. */
-        .density = SAT_FX16(64/11.75), .period = SAT_FX16(SIZE)
+        /* 48 dots for each 11.75-unit mowing stripe. The pitch is 1024 x 1536
+           dots, in a map of 2048 x 2048. */
+        .density = SAT_FX16(48/11.75), .period = SAT_FX16(4*SIZE),
+        .origin_x = SAT_FX16(PITCH_COLUMNS*SIZE/2), .origin_y = SAT_FX16(PITCH_ROWS*SIZE/2)
     };
     sat_mat4_t projection, view_projection;
     turf_visible =

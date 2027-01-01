@@ -7,6 +7,7 @@
 #include <saturn/color.h>
 #include <saturn/vdp2_color_calc.h>
 #include <saturn/vdp2_color_offset.h>
+#include "audio.h"
 #include "background.h"
 #include "field_lines.h"
 #include "palette.h"
@@ -22,16 +23,18 @@
 /* Pixels are half as wide as tall. The HUD and the camera work in square
    320 x 224 units. */
 enum { WIDTH = 640, HEIGHT = 224, VIEW_WIDTH = 320, SCALE_X = WIDTH/VIEW_WIDTH, FACES = 1800 };
+enum { MATERIALS = 40 };
 enum { ARENA_FACES = STADIUM_FACE_COUNT + FLOOR_FACE_COUNT };
+enum { HUD_COMMANDS = 72 };
 enum { GEOMETRY_TIMEOUT = 60000, MAX_SIMULATION_STEPS = 8 };
 typedef struct {
     sat_mesh_t mesh;
     sat_scene3d_instance_t instance;
     sat_scene3d_instance_binding_t binding;
     sat_scene3d_material_programs_t programs;
-    sat_scene3d_material_program_t compiled[32];
-    sat_vdp1_texture_t textures[32];
-    sat_scene3d_material_t materials[32];
+    sat_scene3d_material_program_t compiled[MATERIALS];
+    sat_vdp1_texture_t textures[MATERIALS];
+    sat_scene3d_material_t materials[MATERIALS];
 } Model;
 static Model stadium, floor_model, car, rival, reflection, distant_rival;
 static sat_vec3_t vertices[STADIUM_VERTEX_COUNT + FLOOR_VERTEX_COUNT +
@@ -58,8 +61,11 @@ static int mode = CPU;
 static Ball ball;
 static sat_hud_t hud;
 static sat_ascii_font_t font;
-static sat_scene3d_instance_t football, distant_ball, markings;
+static sat_scene3d_instance_t football, distant_ball, markings[FIELD_LINE_SETS];
 static int track_ball, rear_view;
+
+/* The painter draws the passes in this order. */
+enum { ARENA, MARKINGS, SHADOWS, OBJECTS };
 
 enum { BALL_COLORS = 4, BALL_SHADES = 6 };
 
@@ -101,7 +107,7 @@ static void init_ball(sat_scene3d_instance_t *instance, sat_mesh_t *mesh,
     }
     *instance = (sat_scene3d_instance_t){
         .mesh = mesh, .materials = colors, .material_count = BALL_COLORS * BALL_SHADES,
-        .face_materials = paint, .world = &ball_matrix, .pass = 2,
+        .face_materials = paint, .world = &ball_matrix, .pass = OBJECTS,
         .cull_backfaces = SAT_SCENE3D_CULL_SCREEN, .bounds = &bounds
     };
 }
@@ -140,39 +146,65 @@ static void draw_number(unsigned value, int center, int y)
     draw_text(text,center - length*4,y);
 }
 
-static void draw_fuel(int x, const Drive *driver, uint16_t back, uint16_t ink)
+static void draw_text_centered(const char *text, int center, int y)
 {
-    SAT_PANIC_IF_ERROR(sat_hud_bar(&hud,x*SCALE_X,207,64*SCALE_X,6,
-                                   driver->fuel,MAX_FUEL,back,ink));
+    int length = 0;
+    while (text[length]) ++length;
+    draw_text(text,center - length*4,y);
+}
+
+enum { EDGE, PANEL, EMPTY, LOW, MIDDLE, FULL, TEAM_ORANGE, TEAM_BLUE, HUD_INKS };
+static uint16_t hud_inks[HUD_INKS];
+
+/* A dark plate with a one-line border and a coloured tab on its left. */
+static void draw_plate(int x, int y, int width, int height, uint16_t tab)
+{
+    draw_box(x,y,width,height,hud_inks[EDGE]);
+    draw_box(x+1,y+1,width-2,height-2,hud_inks[PANEL]);
+    draw_box(x,y,3,height,tab);
+}
+
+static void draw_fuel(int x, const Drive *driver, uint16_t tab)
+{
+    enum { SEGMENTS = 10, PITCH = 7, TOP = 200 };
+    draw_plate(x,TOP,SEGMENTS*PITCH + 10,20,tab);
+    draw_text("BOOST",x+7,TOP+2);
+    draw_number((unsigned)driver->fuel*100/MAX_FUEL,x+63,TOP+2);
+    /* One box per colour run keeps the gauge at a few commands: the gaps are
+       drawn over the runs. */
+    const int lit = (driver->fuel*SEGMENTS + MAX_FUEL - 1)/MAX_FUEL;
+    const int ends[3] = {3,6,SEGMENTS};
+    draw_box(x+6,TOP+12,SEGMENTS*PITCH,5,hud_inks[EMPTY]);
+    for (int run = 0, start = 0; run < 3 && start < lit; start = ends[run++])
+        draw_box(x+6 + start*PITCH,TOP+12,(SAT_MIN(lit,ends[run]) - start)*PITCH,5,hud_inks[LOW+run]);
+    for (int i = 1; i <= lit; ++i)
+        draw_box(x+5 + i*PITCH,TOP+12,1,5,hud_inks[PANEL]);
 }
 
 static void draw_hud(void)
 {
-    static uint16_t back, bar, orange, blue;
-    if (!back) {
-        back = palette_ink(SAT_RGB555(3,5,10));
-        bar = palette_ink(SAT_RGB555(2,3,6));
-        orange = palette_ink(SAT_RGB555(31,12,2));
-        blue = palette_ink(SAT_RGB555(3,21,31));
+    if (!hud_inks[EDGE]) {
+        static const uint16_t colors[HUD_INKS] = {
+            SAT_RGB555(11,16,23), SAT_RGB555(2,4,9), SAT_RGB555(6,8,13),
+            SAT_RGB555(31,12,4), SAT_RGB555(31,24,6), SAT_RGB555(12,29,27),
+            SAT_RGB555(31,12,2), SAT_RGB555(3,21,31)
+        };
+        for (unsigned i = 0; i < HUD_INKS; ++i) hud_inks[i] = palette_ink(colors[i]);
     }
-    draw_box(132,5,56,14,back);
-    draw_box(132,5,3,14,orange);
-    draw_box(185,5,3,14,blue);
-    draw_number(ball.orange,145,8);
-    draw_text("-",156,8);
-    draw_number(ball.blue,175,8);
-    if (mode != PRACTICE) draw_fuel(11,&opponent,back,orange);
-    draw_fuel(245,&drive,back,blue);
-    draw_box(0,213,VIEW_WIDTH,11,bar);
-    char coord[16] = "X ";
-    SAT_PANIC_IF_ERROR(sat_fmt_fx16(drive.center.x,1,coord+2,sizeof(coord)-2,NULL));
-    draw_text(coord,6,214);
-    coord[0] = 'Y';
-    SAT_PANIC_IF_ERROR(sat_fmt_fx16(drive.center.y,1,coord+2,sizeof(coord)-2,NULL));
-    draw_text(coord,106,214);
-    coord[0] = 'Z';
-    SAT_PANIC_IF_ERROR(sat_fmt_fx16(drive.center.z,1,coord+2,sizeof(coord)-2,NULL));
-    draw_text(coord,206,214);
+    const uint16_t orange = hud_inks[TEAM_ORANGE], blue = hud_inks[TEAM_BLUE];
+    enum { LEFT = 94, MIDDLE_X = VIEW_WIDTH/2, TOP = 5 };
+    draw_box(LEFT,TOP,2*(MIDDLE_X - LEFT),18,hud_inks[EDGE]);
+    draw_box(LEFT+1,TOP+3,2*(MIDDLE_X - LEFT) - 2,14,hud_inks[PANEL]);
+    draw_box(LEFT,TOP,MIDDLE_X - LEFT,2,orange);
+    draw_box(MIDDLE_X,TOP,MIDDLE_X - LEFT,2,blue);
+    draw_box(MIDDLE_X-24,TOP+3,23,14,orange);
+    draw_box(MIDDLE_X+1,TOP+3,23,14,blue);
+    draw_number(ball.orange,MIDDLE_X-12,TOP+6);
+    draw_number(ball.blue,MIDDLE_X+13,TOP+6);
+    draw_text_centered(mode == LOCAL ? "P2" : mode == CPU ? "CPU" : "-",MIDDLE_X-45,TOP+6);
+    draw_text_centered(mode == LOCAL ? "P1" : "YOU",MIDDLE_X+45,TOP+6);
+    if (mode == LOCAL) draw_fuel(10,&opponent,orange);
+    draw_fuel(230,&drive,blue);
 }
 
 /* The most common opaque colour of a texture region. The average would turn
@@ -370,6 +402,7 @@ static void load_model(Model *model, const sat_model_asset_t *asset, uint16_t pa
 {
     static unsigned vertex_start, face_start;
     SAT_PANIC_IF_ERROR(sat_model_validate(asset));
+    SAT_PANIC_IF_ERROR(asset->texture_count <= MATERIALS ? SAT_OK : SAT_ERR_CAPACITY);
     SAT_PANIC_IF_ERROR(sat_mesh_init(&model->mesh, vertices + vertex_start, asset->vertex_count,
                                      indices + face_start * 4, asset->face_count));
     vertex_start += asset->vertex_count;
@@ -408,7 +441,7 @@ static void load_model(Model *model, const sat_model_asset_t *asset, uint16_t pa
     SAT_PANIC_IF_ERROR(sat_scene3d_instance_binding_init(&model->binding,&model->mesh,
                        model->materials,asset->texture_count,asset->face_texture_indices));
     SAT_PANIC_IF_ERROR(sat_scene3d_material_programs_init(&model->programs,model->materials,
-                       asset->texture_count,model->compiled,32));
+                       asset->texture_count,model->compiled,MATERIALS));
     model->binding.programs = &model->programs;
     model->instance.validated_binding = &model->binding;
 }
@@ -417,6 +450,12 @@ static void draw_model(Model *model)
 {
     SAT_PANIC_IF_ERROR(sat_scene_submit_instance(&scene, &model->instance,
                          SAT_SCENE3D_SLOT_INHERIT, screen, world));
+}
+
+static void draw_markings(FieldLines set)
+{
+    SAT_PANIC_IF_ERROR(sat_scene_submit_instance(&scene,&markings[set],
+                         SAT_SCENE3D_SLOT_INHERIT,screen,world));
 }
 
 static void init_arena_batch(void)
@@ -496,7 +535,7 @@ static void init_mirror(void)
     SAT_PANIC_IF_ERROR(sat_mat4_reflection(&mirrors[LEFT_WALL], &left, &side));
     SAT_PANIC_IF_ERROR(sat_mat4_reflection(&mirrors[RIGHT_WALL], &right, &side));
     SAT_PANIC_IF_ERROR(sat_mat4_reflection(&mirrors[CEILING], &roof, &up));
-    load_model(&reflection,&raio_lod_asset,1);
+    load_model(&reflection,&raio_lod_asset,MARKINGS);
 }
 
 static void draw_reflection(void)
@@ -528,6 +567,79 @@ static void draw_reflection(void)
     SAT_PANIC_IF_ERROR(sat_scene_submit_instance(&scene, &image, SAT_SCENE3D_SLOT_INHERIT, screen, world));
 }
 
+/* A dithered octagon on the ground. The VDP1 cannot blend in this mode. */
+static void draw_shadow(const sat_vec3_t *center, const sat_vec3_t *right, const sat_vec3_t *forward,
+                        sat_fx16_t half_width, sat_fx16_t half_length)
+{
+    static sat_scene3d_material_t shade = {
+        .kind = SAT_SCENE3D_RGB, .color_calc_slot = SAT_INDEXED_SOLID_OPAQUE,
+        .sprite_flags = SAT_SPRITE_FLAG_MESH
+    };
+    if (!shade.rgb555) shade.rgb555 = palette_ink(SAT_RGB555(1,4,4));
+    /* Left and right corner of four rows, from front to back. */
+    sat_vec3_t rows[4][2];
+    for (int row = 0; row < 4; ++row) {
+        const sat_fx16_t along = row == 0 ? half_length : row == 1 ? half_length*5/8
+                               : row == 2 ? -half_length*5/8 : -half_length;
+        const sat_fx16_t across = row == 0 || row == 3 ? half_width*5/8 : half_width;
+        for (int side = 0; side < 2; ++side) {
+            sat_vec3_t step;
+            sat_vec3_scale(&step,forward,along);
+            sat_vec3_add(&rows[row][side],center,&step);
+            sat_vec3_scale(&step,right,side ? across : -across);
+            sat_vec3_add(&rows[row][side],&rows[row][side],&step);
+        }
+    }
+    for (int row = 0; row < 3; ++row) {
+        const sat_quad3_t strip = {{rows[row][0],rows[row][1],rows[row+1][1],rows[row+1][0]}};
+        SAT_PANIC_IF_ERROR(sat_scene_submit_quad(&scene,&strip,&shade,SHADOWS));
+    }
+}
+
+/* Shadows shrink with height and fall on the flat ground only: no shadow while
+   the object is over a ramp, unless the car is driving on that surface. */
+enum { SHADOW_LIFT = SAT_FX16(.04), SHADOW_CEILING = SAT_FX16(32) };
+static int over_ground(const sat_vec3_t *point)
+{
+    return sat_fx16_abs(point->x) < ARENA_HALF_WIDTH - ARENA_RADIUS &&
+           sat_fx16_abs(point->z) < ARENA_HALF_LENGTH && point->y < SHADOW_CEILING;
+}
+
+static sat_fx16_t shadow_scale(sat_fx16_t height)
+{
+    return SAT_FX16_ONE - sat_fx16_mul(SAT_MAX(height,0),SAT_FX16(.6/32));
+}
+
+static void draw_car_shadow(const Drive *driver)
+{
+    sat_vec3_t center = driver->position, forward = driver->forward, right, lift;
+    sat_vec3_t up = driver->up;
+    sat_fx16_t scale = SAT_FX16_ONE;
+    if (driver->airborne) {
+        if (!over_ground(&center)) return;
+        scale = shadow_scale(center.y);
+        center.y = 0;
+        forward.y = 0;
+        /* A car standing on its nose has no heading: use its roof instead. */
+        if (sat_vec3_length(&forward) < SAT_FX16(.2)) forward = (sat_vec3_t){up.x,0,up.z};
+        sat_vec3_normalize(&forward,&forward);
+        up = (sat_vec3_t){0,SAT_FX16_ONE,0};
+    }
+    sat_vec3_cross(&right,&up,&forward);
+    sat_vec3_scale(&lift,&up,SHADOW_LIFT);
+    sat_vec3_add(&center,&center,&lift);
+    draw_shadow(&center,&right,&forward,sat_fx16_mul(scale,SAT_FX16(1)),sat_fx16_mul(scale,SAT_FX16(1.75)));
+}
+
+static void draw_ball_shadow(void)
+{
+    if (!over_ground(&ball.position)) return;
+    const sat_vec3_t center = {ball.position.x,SHADOW_LIFT,ball.position.z};
+    const sat_vec3_t right = {SAT_FX16_ONE,0,0}, forward = {0,0,SAT_FX16_ONE};
+    const sat_fx16_t radius = sat_fx16_mul(shadow_scale(ball.position.y - BALL_RADIUS),SAT_FX16(1.9));
+    draw_shadow(&center,&right,&forward,radius,radius);
+}
+
 static void draw_boost(const Drive *driver)
 {
     if (!driver->boosting) return;
@@ -553,7 +665,7 @@ static void draw_boost(const Drive *driver)
         sat_vec3_add(&plume.v[3], &plume.v[2], &delta);
         sat_vec3_scale(&delta, &right, side*SAT_FX16(.06));
         sat_vec3_add(&plume.v[2], &plume.v[3], &delta);
-        SAT_PANIC_IF_ERROR(sat_scene_submit_quad(&scene,&plume,&flame,2));
+        SAT_PANIC_IF_ERROR(sat_scene_submit_quad(&scene,&plume,&flame,OBJECTS));
     }
 }
 
@@ -629,7 +741,7 @@ static void draw(void)
     SAT_PANIC_IF_ERROR(sat_camera3d_init(&camera, &eye, &target, &view_car.up,
                        fov, SAT_FX16(320.0/224), SAT_FX16(.25), SAT_FX16(480)));
     SAT_PANIC_IF_ERROR(sat_mat4_look_at(&view,&eye,&target,&view_car.up));
-    SAT_PANIC_IF_ERROR(sat_scene_begin(&scene,&camera,SAT_FX16(.25),WIDTH,HEIGHT,16));
+    SAT_PANIC_IF_ERROR(sat_scene_begin(&scene,&camera,SAT_FX16(.25),WIDTH,HEIGHT,HUD_COMMANDS));
     const int focal = 112*sat_cos_deg(fov/2)/sat_sin_deg(fov/2);
     const int floor_panels = !background_place_turf(&view,&eye,fov,SAT_FX16(.25),SAT_FX16(480));
     sat_scene3d_prepare_batch_t *arena_batch = &arena_batches[!floor_panels];
@@ -643,8 +755,11 @@ static void draw(void)
         draw_model(&stadium);
         if (floor_panels) draw_model(&floor_model);
     }
-    SAT_PANIC_IF_ERROR(sat_scene_submit_instance(&scene,&markings,
-                         SAT_SCENE3D_SLOT_INHERIT,screen,world));
+    draw_markings(floor_panels ? ALL_LINES : CROSS_LINES);
+    /* Up close the painted circle is rounder than this one. */
+    const sat_vec3_t to_center = {-eye.x,0,-eye.z};
+    if (!floor_panels && sat_vec3_dot(&to_center,&scene.faces.forward) > SAT_FX16(28))
+        draw_markings(FAR_CIRCLE);
     animate_wheels(&car,&drive,raio_vertices,SAT_FX16(.304338));
     if (mode != PRACTICE) {
         pose_car(&opponent, &rival_matrix);
@@ -662,6 +777,9 @@ static void draw(void)
         draw_boost(&opponent);
     }
     draw_reflection();
+    draw_car_shadow(&drive);
+    if (mode != PRACTICE) draw_car_shadow(&opponent);
+    draw_ball_shadow();
     draw_model(&car);
     draw_boost(&drive);
     ball_matrix = ball.rotation;
@@ -713,27 +831,29 @@ int main(void)
     SAT_PANIC_IF_ERROR(palette_init());
     SAT_PANIC_IF_ERROR(background_init());
     SAT_PANIC_IF_ERROR(sat_vdp1_set_swap_commits_vdp2(1));
-    load_model(&stadium,&stadium_asset,0);
-    load_model(&floor_model,&floor_asset,0);
-    load_model(&car,&raio_asset,2);
+    load_model(&stadium,&stadium_asset,ARENA);
+    load_model(&floor_model,&floor_asset,ARENA);
+    load_model(&car,&raio_asset,OBJECTS);
     car.instance.world = &car_matrix;
-    load_model(&rival,&brasa_asset,2);
+    load_model(&rival,&brasa_asset,OBJECTS);
     rival.instance.world = &rival_matrix;
     static const sat_aabb3_t rival_bounds = {
         .center = {0,SAT_FX16(.7),0}, .half = {SAT_FX16(1.25),SAT_FX16(1),SAT_FX16(1.65)}
     };
     rival.instance.bounds = &rival_bounds;
-    load_model(&distant_rival,&brasa_lod_asset,2);
+    load_model(&distant_rival,&brasa_lod_asset,OBJECTS);
     distant_rival.instance.world = &rival_matrix;
     distant_rival.instance.bounds = &rival_bounds;
     init_mirror();
     SAT_PANIC_IF_ERROR(sat_scene_init(&scene,faces,keys,order,FACES));
     SAT_PANIC_IF_ERROR(sat_scene3d_faces_use_projected_storage(&scene.faces,projected,FACES));
-    SAT_PANIC_IF_ERROR(field_lines_init(&markings));
+    for (unsigned set = 0; set < FIELD_LINE_SETS; ++set)
+        SAT_PANIC_IF_ERROR(field_lines_init(&markings[set],set));
     init_arena_batch();
     init_football();
     kickoff(&drive,&ball);
     drive_spawn(&opponent,SAT_FX16(70),SAT_FX16(180));
+    audio_init();
     sat_step_clock_t clock;
     sat_step_clock_init(&clock);
     int pending_jump[2] = {0};
@@ -746,6 +866,7 @@ int main(void)
         SAT_PANIC_IF_ERROR(sat_input_poll());
         SAT_PANIC_IF_ERROR(sat_pad_tap_state(0,0,&pad));
         SAT_PANIC_IF_ERROR(sat_pad_tap_state(1,0,&second));
+        const int mode_before = mode;
         if (second.pressed & SAT_PAD_START) mode = mode == LOCAL ? CPU : LOCAL;
         if (pad.pressed & SAT_PAD_START) {
             if (mode == PRACTICE) mode = CPU;
@@ -757,8 +878,12 @@ int main(void)
             if (mode == PRACTICE) drive_spawn(&drive,SAT_FX16(20),SAT_FX16(90));
             pending_jump[0] = pending_jump[1] = 0;
             bot = (Bot){0};
+            audio_restart(mode != mode_before);
         }
-        if (pad.pressed & SAT_PAD_Y) track_ball = !track_ball;
+        if (pad.pressed & SAT_PAD_Y) {
+            track_ball = !track_ball;
+            audio_camera();
+        }
         rear_view = !track_ball && !drive.airborne && (pad.held & SAT_PAD_X) && !(pad.held & SAT_PAD_START);
         Controls first = read_controls(0,&pad);
         Controls other = read_controls(1,&second);
@@ -778,6 +903,7 @@ int main(void)
             ball_tick(&ball,&drive,mode != PRACTICE ? &opponent : NULL);
             if (goals != ball.orange + ball.blue) bot = (Bot){0};
         }
+        audio_update(&drive, mode != PRACTICE ? &opponent : NULL, &ball, first.drift);
         draw();
         if (hidden_frames && !--hidden_frames)
             SAT_PANIC_IF_ERROR(sat_vdp2_color_offset_disable(SAT_VDP2_LAYER_ALL));

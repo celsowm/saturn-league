@@ -3,6 +3,8 @@ from pathlib import Path
 from random import Random
 from PIL import Image, ImageDraw
 
+import pitch
+
 OUT = Path(__file__).resolve().parents[1] / "assets/stadium"
 BLUE = "#29ccff"
 ORANGE = "#ff762c"
@@ -49,14 +51,18 @@ def field():
     for team in TEAMS:
         # Turf only. src/field_lines.c draws the markings: a painted line one
         # texel wide stretches into a white slab next to the camera.
-        floor = Image.new("RGB", (256,192))
+        floor = Image.new("P", (256,192))
+        floor.putpalette(bytes.fromhex("".join(c[1:] for c in pitch.COLORS)))
         for y in range(192):
             for x in range(256):
-                tone = 3 + (y//12)%2
-                if rng.randrange(10) == 0:
-                    tone += rng.choice((-1,1))
-                floor.putpixel((x,y), tuple(bytes.fromhex(palette[tone][1:])))
-        floor.save(OUT/f"floor_{team}.png")
+                tone = pitch.DARK if (y//12)%2 else pitch.LIGHT
+                if rng.randrange(14) == 0:
+                    tone = rng.choice((pitch.DARK, pitch.LIGHT_BLADE) if tone == pitch.LIGHT
+                                      else (pitch.DARK_BLADE, pitch.LIGHT))
+                floor.putpixel((x,y), tone)
+        # Blue covers z = 0 to -188 from the top down, orange 188 to 0.
+        pitch.paint(ImageDraw.Draw(floor), 256/182, -192/188, 128, 0 if team == "blue" else 192, lines=False)
+        floor.convert("RGB").save(OUT/f"floor_{team}.png")
     # The first pixel occupies the high nibble of a VDP2 bitmap byte.
     pixels = turf.tobytes()
     assert max(pixels) < 16

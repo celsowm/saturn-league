@@ -21,7 +21,7 @@ add_executable(league src/main.c src/drive.c src/bot.c src/background.c src/fiel
 add_custom_command(OUTPUT "${generated}/arena_art.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/arena_background.py"
             "${generated}/arena_art.h"
-    DEPENDS tools/arena_background.py assets/stadium/future.png assets/stadium/robots.png
+    DEPENDS tools/arena_background.py tools/pitch.py assets/stadium/future.png assets/stadium/robots.png
     VERBATIM)
 target_sources(league PRIVATE "${generated}/arena_art.h")
 target_include_directories(league PRIVATE "${generated}")
@@ -51,6 +51,16 @@ libsaturn_add_binary(league_intro)
 
 find_file(LIBSATURN_INTRO_MOVIE libsaturn_intro.mov NO_DEFAULT_PATH REQUIRED
     HINTS "${LibSaturn_DIR}/../../../share/libsaturn/assets/movies")
+set(sound_bank "${CMAKE_CURRENT_BINARY_DIR}/root/SOUNDS.BIN")
+file(GLOB_RECURSE sound_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/audio/*.wav")
+add_custom_command(OUTPUT "${sound_bank}" "${generated}/sound_bank.h"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/root" "${generated}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_sounds.py"
+            "${sound_bank}" "${generated}/sound_bank.h"
+    DEPENDS tools/make_sounds.py ${sound_sources}
+    VERBATIM)
+target_sources(league PRIVATE src/audio.c "${generated}/sound_bank.h")
+
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_CURRENT_BINARY_DIR}/root/LSINTRO.MOV"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/root"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/league.app.bin" "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN"
@@ -58,5 +68,6 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_C
     DEPENDS league "${LIBSATURN_INTRO_MOVIE}"
     VERBATIM)
 libsaturn_add_disc(league_intro NAME league
-    ROOT_FILES "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_CURRENT_BINARY_DIR}/root/LSINTRO.MOV")
+    ROOT_FILES "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_CURRENT_BINARY_DIR}/root/LSINTRO.MOV"
+               "${sound_bank}")
 add_custom_target(league_disc DEPENDS league_intro_disc)

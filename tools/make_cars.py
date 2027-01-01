@@ -20,7 +20,8 @@ COLORS = {
 
 
 def color(hex_value):
-    return tuple((int(hex_value[i:i+2], 16) / 255) ** 2.2 for i in (0, 2, 4))
+    # Blender stores the pixels of an sRGB image as they are, without converting.
+    return tuple(int(hex_value[i:i+2], 16) / 255 for i in (0, 2, 4))
 
 
 def palette():
@@ -31,7 +32,7 @@ def palette():
         for x in range(64):
             slot = y // 8 * 8 + x // 8
             base = color(list(COLORS.values())[slot // 4]) if slot < len(COLORS)*4 else (0, 0, 0)
-            shade = (.42, .66, .85, 1)[slot % 4]
+            shade = (.5, .7, .87, 1)[slot % 4]
             pixels.extend([*(c * shade for c in base), 1])
     image.pixels[:] = pixels
     image.filepath_raw = str(OUT / "paint.png")
@@ -110,6 +111,12 @@ def decal(name, x, y, z, width, height, pigment, axis):
     part(name, points, [(0,1,2,3)], [pigment])
 
 
+def stripe_on(name, x, width, back, front, pigment):
+    # Flat paint just above a horizontal or sloping panel: (y, z) at both ends.
+    part(name, [(x-width/2,*back),(x+width/2,*back),(x+width/2,*front),(x-width/2,*front)],
+         [(0,1,2,3)], [pigment])
+
+
 def wheel(side, y, radius, accent, compact, distant=False):
     # Keep the tire outline and the contrast at the rim in the game mesh.
     # The distant wheel is an open drum: tread plus one disc in the rim colour.
@@ -159,15 +166,19 @@ def cabin(back, front, roof_back, roof_front, base, top, width, roof_width, pigm
                  [(0,1,2,3),(4,5,6,7),(0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7)], [pigment]*6)
 
 
+# The game's painter sorts faces in coarse depth steps, and the later face wins
+# a tie. Build the body first and the trim that sits on it afterwards.
 def car(truck, compact=False):
     main, lower, edge, stripe = ("red","wine","coral","cream") if truck else ("blue","navy","sky","gold")
     panels = ["dark", lower, edge, main, edge, lower]
     if truck:
         sections = [(-1.43,.75,.19,.52,.65,.12),(-.78,.79,.17,.59,.72,.12),
                     (.48,.79,.17,.62,.75,.12),(1.4,.75,.2,.56,.69,.12)]
+        hull("Body", sections, [panels]*3, [lower, main])
         cabin(-.87,.49,-.77,.22,.69,1.28,.63,.56,"cream")
         box("Roof",0,-.27,1.29,1.17,1.06,.065,"cream")
         box("Bonnet vent",0,.91,.75,.64,.48,.08,"dark")
+        stripe_on("Roof stripe",0,.3,(-.78,1.328),(.24,1.328),"coral")
         box("Intake",0,1.16,.78,.66,.07,.11,"metal")
         box("Grille",0,1.425,.48,.83,.06,.32,"dark")
         for x in (-.27,-.09,.09,.27):
@@ -179,9 +190,10 @@ def car(truck, compact=False):
     else:
         sections = [(-1.42,.73,.16,.48,.63,.14),(-.75,.78,.14,.5,.65,.14),
                     (.49,.77,.14,.44,.59,.14),(1.43,.72,.14,.26,.41,.14)]
+        hull("Body", sections, [panels]*3, [lower, main])
         cabin(-.89,.53,-.53,.035,.59,.99,.61,.46,"navy")
         box("Roof",0,-.25,1,.97,.61,.05,"blue")
-        box("Wing",0,-1.33,.85,1.83,.26,.065,"navy")
+        stripe_on("Roof stripe",0,.34,(-.55,1.032),(.05,1.032),"cream")
         box("Splitter",0,1.4,.15,1.56,.2,.065,"dark")
         box("Grille",0,1.445,.24,.76,.035,.11,"dark")
         for side in (-1,1):
@@ -190,8 +202,8 @@ def car(truck, compact=False):
             x = side*.16
             part("Racing stripe", [(x-.07,.54,.59),(x+.07,.54,.59),
                   (x+.07,1.42,.422),(x-.07,1.42,.422)], [(0,1,2,3)], ["gold"])
-    hull("Body", sections, [panels]*3, [lower, main])
-    box("Rear fascia",0,-1.44,.42,1.39,.07,.32,"dark")
+        box("Wing",0,-1.33,.85,1.83,.26,.065,"sky")
+    box("Rear fascia",0,-1.44,.42,1.39,.07,.32,lower)
     box("Bumper",0,1.43,.20,1.57,.12,.105,"metal" if truck else "navy")
     for side in (-1,1):
         for y in (-.94,.94):
@@ -212,16 +224,17 @@ def distant(truck):
     panels = ["dark", lower, edge, main, edge, lower]
     if truck:
         sections = [(-1.46,.75,.19,.52,.65,.12),(.48,.79,.17,.62,.75,.12),(1.45,.75,.2,.56,.69,.12)]
+        hull("Body", sections, [panels]*2, ["dark", main])
         cabin(-.87,.49,-.77,.22,.69,1.28,.63,.56,"cream",pillars=False)
         box("Roof",0,-.27,1.29,1.17,1.06,.065,"cream")
         decal("Grille",0,1.47,.44,.83,.24,"dark","front")
     else:
         sections = [(-1.46,.73,.16,.48,.63,.14),(.49,.77,.14,.44,.59,.14),(1.45,.72,.14,.26,.41,.14)]
+        hull("Body", sections, [panels]*2, ["dark", main])
         cabin(-.89,.53,-.53,.035,.59,1.02,.61,.46,"blue",pillars=False)
-        box("Wing",0,-1.33,.85,1.83,.26,.065,"navy")
+        box("Wing",0,-1.33,.85,1.83,.26,.065,"sky")
         for side in (-1,1):
             decal("Wing tip",side*.93,-1.33,.87,.30,.16,"gold","side")
-    hull("Body", sections, [panels]*2, ["dark", main])
     for side in (-1,1):
         for y in (-.94,.94):
             wheel(side,y,.395 if truck else .32,stripe,False,distant=True)

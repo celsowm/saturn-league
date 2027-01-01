@@ -16,9 +16,13 @@ enum {
 
 enum { WHITE, BLUE, ORANGE, INKS };
 
-static sat_vec3_t vertices[FIELD_LINES_MAX * 4];
-static uint16_t indices[FIELD_LINES_MAX * 4], paint[FIELD_LINES_MAX];
-static sat_mesh_t mesh = {vertices, indices, FIELD_LINES_MAX * 4, 0, FIELD_LINES_MAX, 0};
+typedef struct {
+    sat_vec3_t vertices[FIELD_LINES_MAX * 4];
+    uint16_t indices[FIELD_LINES_MAX * 4], paint[FIELD_LINES_MAX];
+    sat_mesh_t mesh;
+    sat_scene3d_instance_binding_t binding;
+} Lines;
+static Lines sets[FIELD_LINE_SETS], *lines;
 
 /* The floor atlas is 256 x 192 pixels for each 182 x 188 half pitch. */
 static sat_fx16_t px(int x)
@@ -35,13 +39,14 @@ static sat_fx16_t pz(int y)
 static void add_quad(const sat_vec3_t *a, const sat_vec3_t *b,
                      const sat_vec3_t *c, const sat_vec3_t *d, uint16_t color)
 {
-    if (mesh.face_count >= FIELD_LINES_MAX) return;
+    sat_mesh_t *mesh = &lines->mesh;
+    if (mesh->face_count >= FIELD_LINES_MAX) return;
     const sat_vec3_t corners[4] = {*a, *b, *c, *d};
     for (unsigned i = 0; i < 4; ++i) {
-        indices[mesh.face_count*4 + i] = mesh.vertex_count;
-        vertices[mesh.vertex_count++] = corners[i];
+        lines->indices[mesh->face_count*4 + i] = mesh->vertex_count;
+        lines->vertices[mesh->vertex_count++] = corners[i];
     }
-    paint[mesh.face_count++] = color;
+    lines->paint[mesh->face_count++] = color;
 }
 
 static void add_rect(sat_fx16_t x0, sat_fx16_t z0,
@@ -98,7 +103,7 @@ static void add_disc(sat_fx16_t rx, sat_fx16_t rz, int segments, uint16_t color)
     }
 }
 
-static void build_lines(void)
+static void build_lines(FieldLines set)
 {
     const uint16_t white = WHITE, blue = BLUE, orange = ORANGE;
     const sat_fx16_t side = px(1) - px(0);
@@ -107,15 +112,22 @@ static void build_lines(void)
     const sat_fx16_t box_bottom = pz(171);
     const sat_fx16_t box_left = px(82), box_right = px(174);
 
+    const sat_fx16_t circle_rx = (sat_fx16_t)(33 * (int64_t)side);
+    const sat_fx16_t circle_rz = (sat_fx16_t)(25 * (int64_t)pz(1));
+    if (set == FAR_CIRCLE) {
+        add_ring(circle_rx, circle_rz, SAT_FX16(.5), CIRCLE_SEGMENTS*3/4, white);
+        return;
+    }
+
     /* Halfway line: one texel row in each half atlas. */
     add_rect(px(0), -pz(1), px(256), pz(1), white);
 
     /* Centre circle and spot: each half atlas holds half of the ellipse. */
-    const sat_fx16_t circle_rx = (sat_fx16_t)(33 * (int64_t)side);
-    const sat_fx16_t circle_rz = (sat_fx16_t)(25 * (int64_t)pz(1));
-    add_ring(circle_rx, circle_rz, SAT_FX16(.42), CIRCLE_SEGMENTS, white);
-    add_disc((sat_fx16_t)((int64_t)7 * side / 2),
-             (sat_fx16_t)((int64_t)5 * pz(1) / 2), SPOT_SEGMENTS, white);
+    if (set == ALL_LINES) {
+        add_ring(circle_rx, circle_rz, SAT_FX16(.42), CIRCLE_SEGMENTS, white);
+        add_disc((sat_fx16_t)((int64_t)7 * side / 2),
+                 (sat_fx16_t)((int64_t)5 * pz(1) / 2), SPOT_SEGMENTS, white);
+    }
 
     for (int half = 0; half < 2; ++half) {
         const int sign = half == 0 ? -1 : 1;
@@ -132,6 +144,11 @@ static void build_lines(void)
         /* White penalty box: three sides, the goal line closes it. */
         add_rect(pen_left, sign * pen_z,
                  pen_right + (px(191) - px(190)), sign * pen_bottom, white);
+        add_rect(box_left, sign * box_z,
+                 box_right + (px(175) - px(174)), sign * box_bottom, team);
+        if (set == CROSS_LINES) continue;
+
+        /* The sides run away from the camera and hold up in the turf image. */
         add_rect(pen_left, sign * pen_z,
                  pen_left + side, sign * end, white);
         add_rect(pen_right, sign * pen_z,
@@ -139,36 +156,35 @@ static void build_lines(void)
 
         /* Team-coloured goal area in front of the net. */
         add_rect(box_left, sign * box_z,
-                 box_right + (px(175) - px(174)), sign * box_bottom, team);
-        add_rect(box_left, sign * box_z,
                  box_left + side, sign * end, team);
         add_rect(box_right, sign * box_z,
                  box_right + (px(175) - px(174)), sign * end, team);
     }
 }
 
-sat_result_t field_lines_init(sat_scene3d_instance_t *instance)
+sat_result_t field_lines_init(sat_scene3d_instance_t *instance, FieldLines set)
 {
     static sat_scene3d_material_t materials[INKS];
-    static sat_scene3d_instance_binding_t binding;
     static const uint16_t colors[INKS] = {
         SAT_RGB555(28, 31, 30), SAT_RGB555(5, 25, 31), SAT_RGB555(31, 14, 5)
     };
     uint16_t scratch[FIELD_LINES_MAX * 4];
-    build_lines();
+    lines = &sets[set];
+    lines->mesh = (sat_mesh_t){lines->vertices, lines->indices, FIELD_LINES_MAX * 4, 0, FIELD_LINES_MAX, 0};
+    build_lines(set);
     for (unsigned i = 0; i < INKS; ++i)
         materials[i] = (sat_scene3d_material_t){
             .kind = SAT_SCENE3D_RGB, .rgb555 = palette_ink(colors[i]),
             .color_calc_slot = SAT_INDEXED_SOLID_OPAQUE
         };
     /* Neighbouring segments of the circle share corners. */
-    sat_result_t result = sat_mesh_weld_vertices(&mesh, 1, scratch, FIELD_LINES_MAX * 4);
+    sat_result_t result = sat_mesh_weld_vertices(&lines->mesh, 1, scratch, FIELD_LINES_MAX * 4);
     if (result != SAT_OK) return result;
-    result = sat_scene3d_instance_binding_init(&binding, &mesh, materials, INKS, paint);
+    result = sat_scene3d_instance_binding_init(&lines->binding, &lines->mesh, materials, INKS, lines->paint);
     if (result != SAT_OK) return result;
     *instance = (sat_scene3d_instance_t){
-        .mesh = &mesh, .materials = materials, .material_count = INKS,
-        .face_materials = paint, .pass = 1, .validated_binding = &binding
+        .mesh = &lines->mesh, .materials = materials, .material_count = INKS,
+        .face_materials = lines->paint, .pass = 1, .validated_binding = &lines->binding
     };
     return SAT_OK;
 }
