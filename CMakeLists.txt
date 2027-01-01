@@ -4,6 +4,7 @@ find_package(LibSaturn 0.2 CONFIG REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(importer "${CMAKE_CURRENT_SOURCE_DIR}/../lib-saturn/tools/import_model.py")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/models")
+set(font_bank "${CMAKE_CURRENT_BINARY_DIR}/root/FONTS.BIN")
 file(MAKE_DIRECTORY "${generated}")
 
 function(import_car_or_arena name folder bank)
@@ -17,13 +18,19 @@ function(import_car_or_arena name folder bank)
     target_sources(league PRIVATE "${generated}/${name}.c" "${generated}/${name}.h")
 endfunction()
 
-add_executable(league src/main.c src/drive.c src/bot.c src/background.c src/field_lines.c src/palette.c)
+add_executable(league src/main.c src/drive.c src/bot.c src/match.c src/background.c src/field_lines.c src/palette.c src/text.c src/disc.c)
 add_custom_command(OUTPUT "${generated}/arena_art.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/arena_background.py"
             "${generated}/arena_art.h"
     DEPENDS tools/arena_background.py tools/pitch.py assets/stadium/future.png assets/stadium/robots.png
     VERBATIM)
-target_sources(league PRIVATE "${generated}/arena_art.h")
+add_custom_command(OUTPUT "${font_bank}" "${generated}/game_fonts.h"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/root"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/game_fonts.py"
+            "${generated}/game_fonts.h" "${font_bank}"
+    DEPENDS tools/game_fonts.py assets/fonts/Bungee-Regular.ttf assets/fonts/PressStart2P-Regular.ttf
+    VERBATIM)
+target_sources(league PRIVATE "${generated}/arena_art.h" "${generated}/game_fonts.h")
 target_include_directories(league PRIVATE "${generated}")
 target_link_libraries(league PRIVATE LibSaturn::Saturn)
 file(GLOB arena_textures CONFIGURE_DEPENDS assets/stadium/*.png)
@@ -41,7 +48,7 @@ add_executable(league_intro src/intro.c)
 add_custom_command(OUTPUT "${generated}/title_art.h"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/title_screen.py"
             "${generated}/title_art.h"
-    DEPENDS tools/title_screen.py assets/title/title.png
+    DEPENDS tools/title_screen.py tools/game_fonts.py assets/title/title.png assets/fonts/PressStart2P-Regular.ttf
     VERBATIM)
 target_sources(league_intro PRIVATE "${generated}/title_art.h")
 target_include_directories(league_intro PRIVATE "${generated}")
@@ -69,5 +76,5 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_C
     VERBATIM)
 libsaturn_add_disc(league_intro NAME league
     ROOT_FILES "${CMAKE_CURRENT_BINARY_DIR}/root/GAME.BIN" "${CMAKE_CURRENT_BINARY_DIR}/root/LSINTRO.MOV"
-               "${sound_bank}")
+               "${sound_bank}" "${font_bank}")
 add_custom_target(league_disc DEPENDS league_intro_disc)

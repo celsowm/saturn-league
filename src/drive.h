@@ -8,7 +8,8 @@
 #define BALL_RADIUS SAT_FX16(2.03)
 #define GOAL_HALF_WIDTH SAT_FX16(33)
 #define GOAL_HEIGHT SAT_FX16(33)
-#define MAX_FUEL (25*60)
+#define MAX_FUEL (8*60)
+#define MAX_CARS 4
 
 typedef struct {
     sat_vec3_t position, velocity;
@@ -42,8 +43,15 @@ typedef struct {
 void kickoff(Drive *car, Ball *ball);
 /* Advance only the physical trajectory, returning the goal side or zero. */
 int ball_predict_step(Ball *ball);
-void ball_tick(Ball *ball, Drive *car, Drive *opponent);
+/* Adds a goal to the score and returns its side, or zero. The next kickoff is
+   the caller's. */
+int ball_play(Ball *ball, Drive *cars, unsigned count);
+/* The cars of a duel, which need not be neighbours in memory. */
+int ball_tick(Ball *ball, Drive *car, Drive *opponent);
+void car_contact(Drive *a, Drive *b);
 void drive_spawn(Drive *car, sat_fx16_t z, sat_fx16_t heading);
+/* Moves a car sideways, before it starts. */
+void drive_shift(Drive *car, sat_fx16_t x);
 void drive_tick(Drive *car, int throttle, int steer, int jump);
 void drive_step(Drive *car, int throttle, int steer, int jump, int drift);
 Controls drive_input(uint16_t held, const sat_analog_state_t *analog);

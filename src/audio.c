@@ -1,21 +1,17 @@
 #include <saturn/audio.h>
-#include <saturn/cd_mount.h>
 #include <saturn/math3d.h>
 
 #include "audio.h"
+#include "disc.h"
 #include "sound_bank.h"
 
-static sat_cd_block_t block;
-static sat_cd_device_t device;
-static sat_cdfs_volume_t volume;
 /* Work RAM High has little room left; the bank only passes through here. */
 static uint8_t bank[SOUND_BANK_BYTES] __attribute__((section(".wram_l"), aligned(4)));
 static sat_sound_t sounds[SOUND_COUNT];
 static sat_voice_t loops[SOUND_COUNT];
-static int ready, whistle_frames;
+static int ready;
 static struct {
-    sat_vec3_t ball, car, opponent;
-    unsigned goals;
+    sat_vec3_t ball, cars[MAX_CARS];
     int airborne;
 } last;
 
@@ -37,13 +33,7 @@ static void loop_level(int sound, unsigned level)
 
 static int load_bank(void)
 {
-    sat_cdfs_file_t file;
-    uint32_t read = 0;
-    if (sat_audio_init() != SAT_OK ||
-        sat_cd_mount_default(&block, 0, 0, &device, 0, &volume) != SAT_OK ||
-        sat_cdfs_lookup(&volume, "SOUNDS.BIN", &file) != SAT_OK || file.size != sizeof bank ||
-        sat_cdfs_read_at(&volume, &file, 0, bank, sizeof bank, &read) != SAT_OK ||
-        read != sizeof bank) return 0;
+    if (sat_audio_init() != SAT_OK || !disc_load("SOUNDS.BIN", bank, sizeof bank)) return 0;
     for (int i = 0; i < SOUND_COUNT; ++i) {
         const sat_sound_desc_t desc = {
             .samples = bank + sound_table[i].offset, .sample_count = sound_table[i].count,
@@ -65,7 +55,6 @@ void audio_init(void)
         play(i, 1, 0);
         loop_level(i, 0);
     }
-    whistle_frames = 1;
 }
 
 /* Square root is not needed: the largest axis is close enough for loudness. */
@@ -93,58 +82,77 @@ static void engine(const Drive *car)
     loop_level(SOUND_ENGINE_HIGH, rpm > 256 ? 90*(rpm - 256)/256 : 0);
 }
 
-void audio_update(const Drive *car, const Drive *opponent, const Ball *ball, int drifting)
+static void collisions(const Match *match)
+{
+    const Drive *car = &match->cars[BLUE];
+    const Ball *ball = &match->ball;
+    /* Gravity and drag change the ball far less than a touch does. */
+    const sat_fx16_t kick = change(&ball->velocity, &last.ball);
+    if (kick > SAT_FX16(.08)) {
+        int by_car = 0;
+        for (unsigned i = 0; i < match->car_count; ++i)
+            by_car |= change(&ball->position, &match->cars[i].center) < SAT_FX16(12);
+        unsigned level = kick / (SAT_FX16(1)/220) + 50;
+        if (level > 255) level = 255;
+        play(by_car ? SOUND_BALL_HIT : SOUND_BOUNCE,
+             level*fade_by_distance(car, &ball->position)/255, 0);
+    }
+    if (change(&car->velocity, &last.cars[BLUE]) <= SAT_FX16(.2)) return;
+    for (unsigned i = 1; i < match->car_count; ++i) {
+        const Drive *other = &match->cars[i];
+        if (change(&other->velocity, &last.cars[i]) > SAT_FX16(.2) &&
+            change(&car->center, &other->center) < SAT_FX16(10)) {
+            play(SOUND_BUMP, 200, 0);
+            return;
+        }
+    }
+}
+
+void audio_update(const Match *match, int drifting)
 {
     if (!ready) return;
     (void)sat_audio_update();
-    const unsigned goals = ball->orange + ball->blue;
-    if (goals != last.goals) {
+    const Drive *car = &match->cars[BLUE];
+    const unsigned events = match->events;
+    const int driving = match->phase == PLAY || match->phase == GOAL;
+    if (events & EVENT_GOAL) {
         play(SOUND_GOAL, 230, 0);
         play(SOUND_CHEER, 240, 0);
-        whistle_frames = 60;
-    } else {
-        /* Gravity and drag change the ball far less than a touch does. */
-        const sat_fx16_t kick = change(&ball->velocity, &last.ball);
-        if (kick > SAT_FX16(.08)) {
-            const int by_car = change(&ball->position, &car->center) < SAT_FX16(12) ||
-                (opponent && change(&ball->position, &opponent->center) < SAT_FX16(12));
-            unsigned level = kick / (SAT_FX16(1)/220) + 50;
-            if (level > 255) level = 255;
-            play(by_car ? SOUND_BALL_HIT : SOUND_BOUNCE,
-                 level*fade_by_distance(car, &ball->position)/255, 0);
-        }
-        if (opponent && change(&car->velocity, &last.car) > SAT_FX16(.2) &&
-            change(&opponent->velocity, &last.opponent) > SAT_FX16(.2) &&
-            change(&car->center, &opponent->center) < SAT_FX16(10))
-            play(SOUND_BUMP, 200, 0);
     }
-    if (car->airborne && !last.airborne && car->jump_window) play(SOUND_JUMP, 150, 0);
-    if (!car->airborne && last.airborne && goals == last.goals) play(SOUND_LAND, 130, 0);
-    if (whistle_frames && !--whistle_frames) play(SOUND_KICKOFF, 180, 0);
+    if (events & EVENT_BEEP) play(SOUND_COUNTDOWN, 190, 0);
+    if (events & EVENT_GO) play(SOUND_KICKOFF, 180, 0);
+    if (events & EVENT_OVER) play(SOUND_KICKOFF, 220, 0);
+    if (events & EVENT_PICKUP) play(SOUND_PICKUP, 170, 0);
+    /* A kickoff moves everything at once: nothing there is a collision. */
+    if (!(events & (EVENT_RESET | EVENT_GOAL))) {
+        collisions(match);
+        if (car->airborne && !last.airborne && car->jump_window) play(SOUND_JUMP, 150, 0);
+        if (!car->airborne && last.airborne) play(SOUND_LAND, 130, 0);
+    }
 
     engine(car);
     loop_level(SOUND_BOOST, car->boosting ? 160 : 0);
-    loop_level(SOUND_SKID,
-               drifting && !car->airborne && sat_fx16_abs(car->speed) > SAT_FX16(.3) ? 110 : 0);
+    loop_level(SOUND_SKID, driving && drifting && !car->airborne &&
+                           sat_fx16_abs(car->speed) > SAT_FX16(.3) ? 110 : 0);
 
-    last.goals = goals;
     last.airborne = car->airborne;
-    last.ball = ball->velocity;
-    last.car = car->velocity;
-    if (opponent) last.opponent = opponent->velocity;
+    last.ball = match->ball.velocity;
+    for (unsigned i = 0; i < match->car_count; ++i) last.cars[i] = match->cars[i].velocity;
 }
 
-void audio_restart(int mode_changed)
+void audio_pause(void)
 {
     if (!ready) return;
-    play(mode_changed ? SOUND_COUNTDOWN : SOUND_CONFIRM, 190, 0);
-    whistle_frames = 40;
-    /* A kickoff moves everything at once: nothing there is a collision. */
-    last.ball = last.car = last.opponent = (sat_vec3_t){0};
-    last.airborne = 0;
+    (void)sat_audio_update();
+    for (int i = 0; i < SOUND_COUNT; ++i) if (sound_table[i].loop) loop_level(i, 0);
+}
+
+void audio_confirm(void)
+{
+    play(SOUND_CONFIRM, 190, 0);
 }
 
 void audio_camera(void)
 {
-    play(SOUND_PICKUP, 130, 0);
+    play(SOUND_CONFIRM, 130, 0);
 }

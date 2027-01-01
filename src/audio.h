@@ -2,14 +2,16 @@
 #define LEAGUE_AUDIO_H
 
 #include <saturn/cdfs.h>
-#include "drive.h"
+#include "match.h"
 
 /* Loads the sound bank from the disc. Without it the game stays silent. */
 void audio_init(void);
 /* Once per drawn frame, after the simulation steps: what changed since the
-   last call decides what is heard. `opponent` is NULL in practice. */
-void audio_update(const Drive *car, const Drive *opponent, const Ball *ball, int drifting);
-void audio_restart(int mode_changed);
+   last call and the match events decide what is heard. */
+void audio_update(const Match *match, int drifting);
+/* Instead of audio_update while the game is paused. */
+void audio_pause(void);
+void audio_confirm(void);
 void audio_camera(void);
 
 #endif

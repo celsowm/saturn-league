@@ -5,24 +5,12 @@ import sys
 
 from PIL import Image
 
+from game_fonts import pixel_rows
+
 WIDTH, HEIGHT = 640, 224
 TEXT_CODE, SHADOW_CODE = 255, 254
 # Pixels are half as wide as tall, so each font dot is 4 x 2.
 DOT_X, DOT_Y = 4, 2
-GLYPHS = {
-    "P": "11110 10001 10001 11110 10000 10000 10000",
-    "R": "11110 10001 10001 11110 10100 10010 10001",
-    "E": "11111 10000 10000 11110 10000 10000 11111",
-    "S": "01111 10000 10000 01110 00001 00001 11110",
-    "T": "11111 00100 00100 00100 00100 00100 00100",
-    "A": "01110 10001 10001 11111 10001 10001 10001",
-    "L": "10000 10000 10000 10000 10000 10000 11111",
-    "O": "01110 10001 10001 10001 10001 10001 01110",
-    "D": "11110 10001 10001 10001 10001 10001 11110",
-    "I": "11111 00100 00100 00100 00100 00100 11111",
-    "N": "10001 11001 11001 10101 10011 10011 10001",
-    "G": "01111 10000 10000 10111 10001 10001 01110",
-}
 
 art = Path(__file__).resolve().parents[1] / "assets/title/title.png"
 source = Image.open(art).convert("RGB")
@@ -41,12 +29,12 @@ colors = (palette_source.getpalette() + [0] * 768)[:254 * 3]
 
 
 def draw_text(target, width, dot_x, text, top, code, shift_x, shift_y):
-    advance = 6 * dot_x
+    advance = 8 * dot_x
     left = (width - len(text) * advance + dot_x) // 2
     for index, letter in enumerate(text):
-        for row, bits in enumerate(GLYPHS.get(letter, "").split()):
-            for column, bit in enumerate(bits):
-                if bit != "1":
+        for row, dots in enumerate(pixel_rows(letter)):
+            for column, dot in enumerate(dots):
+                if not dot:
                     continue
                 x = left + index * advance + column * dot_x + shift_x
                 y = top + row * DOT_Y + shift_y

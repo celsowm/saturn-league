@@ -119,8 +119,9 @@ def stripe_on(name, x, width, back, front, pigment):
 
 def wheel(side, y, radius, accent, compact, distant=False):
     # Keep the tire outline and the contrast at the rim in the game mesh.
-    # The distant wheel is an open drum: tread plus one disc in the rim colour.
-    profile = [(.68, 1, "tread"), (1, 1, accent)] if distant else [(.68, 1, "tread"), (.995, 1, "rubber"), (1, .55, accent)] if compact else [
+    # The distant wheel is an open drum: tread plus one disc in a colour between
+    # the rubber and the rim.
+    profile = [(.68, 1, "tread"), (1, 1, "metal")] if distant else [(.68, 1, "tread"), (.995, 1, "rubber"), (1, .55, accent)] if compact else [
         (.68, .91, "rubber"), (.75, 1, "tread"), (.94, 1, "rubber"),
         (.995, .80, "rubber"), (.995, .55, accent), (1, .42, "metal")]
     segments = 8 if compact or distant else 10
@@ -136,7 +137,7 @@ def wheel(side, y, radius, accent, compact, distant=False):
             a, b = segments*i+k, segments*i+(k+1)%segments
             faces.append((a,b,b+segments,a+segments))
             colors.append(pigment)
-    outer = (segments*(len(profile)-1), accent if distant else "metal")
+    outer = (segments*(len(profile)-1), "metal")
     for offset, pigment in [outer] if distant else [(0, "rubber"), outer]:
         for k in range(1, segments-1, 2):
             faces.append((offset,offset+k,offset+k+1,offset+k+2))

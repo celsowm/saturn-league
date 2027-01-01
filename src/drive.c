@@ -51,6 +51,12 @@ void drive_spawn(Drive *car, sat_fx16_t z, sat_fx16_t heading)
     model_origin(car);
 }
 
+void drive_shift(Drive *car, sat_fx16_t x)
+{
+    car->center.x += x;
+    car->position.x += x;
+}
+
 static sat_fx16_t clearance(const Plane *plane, const sat_vec3_t *point)
 {
     return sat_fx16_mul(plane->nx, point->x) + sat_fx16_mul(plane->ny, point->y) - plane->offset;
@@ -360,7 +366,7 @@ static sat_obb3_t car_box(const Drive *car)
     return box;
 }
 
-static void car_contact(Drive *a, Drive *b)
+void car_contact(Drive *a, Drive *b)
 {
     sat_vec3_t delta;
     sat_vec3_sub(&delta,&b->center,&a->center);
@@ -461,25 +467,24 @@ int ball_predict_step(Ball *ball)
     return ball_arena(ball);
 }
 
-void ball_tick(Ball *ball, Drive *car, Drive *opponent)
+static int play_ball(Ball *ball, Drive *const cars[], unsigned count)
 {
     advance_ball(ball);
-    /* Sample both contacts against the same position and velocity. */
+    /* Sample all contacts against the same position and velocity. */
     sat_vec3_t push = {0}, impulse = {0};
-    int hits = hit_ball(ball, car, &push, &impulse);
-    if (opponent) hits += hit_ball(ball, opponent, &push, &impulse);
+    int hits = 0;
+    for (unsigned i = 0; i < count; ++i) hits += hit_ball(ball, cars[i], &push, &impulse);
     if (hits) {
         add_scaled(&ball->position,&push,SAT_FX16_ONE/hits);
         add_scaled(&ball->velocity,&impulse,SAT_FX16_ONE/hits);
     }
-    if (opponent) car_contact(car,opponent);
+    for (unsigned i = 1; i < count; ++i)
+        for (unsigned k = 0; k < i; ++k) car_contact(cars[k],cars[i]);
     const int goal = ball_arena(ball);
     if (goal) {
         if (goal > 0) ++ball->blue;
         else ++ball->orange;
-        kickoff(car, ball);
-        if (opponent) drive_spawn(opponent,SAT_FX16(70),SAT_FX16(180));
-        return;
+        return goal;
     }
     if (ball->position.y <= BALL_RADIUS + SAT_FX16(.05) &&
         (ball->velocity.x || ball->velocity.z)) {
@@ -489,4 +494,18 @@ void ball_tick(Ball *ball, Drive *car, Drive *opponent)
         sat_mat4_multiply(&roll, &rx, &rz);
         sat_mat4_multiply(&ball->rotation, &roll, &ball->rotation);
     }
+    return 0;
+}
+
+int ball_play(Ball *ball, Drive *cars, unsigned count)
+{
+    Drive *each[MAX_CARS];
+    for (unsigned i = 0; i < count; ++i) each[i] = &cars[i];
+    return play_ball(ball,each,count);
+}
+
+int ball_tick(Ball *ball, Drive *car, Drive *opponent)
+{
+    Drive *const cars[] = {car,opponent};
+    return play_ball(ball,cars,opponent ? 2 : 1);
 }

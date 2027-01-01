@@ -1,0 +1,214 @@
+#include "match.h"
+
+const sat_vec3_t pad_places[PAD_COUNT] = {
+    {-SAT_FX16(66),0,-SAT_FX16(115)}, {SAT_FX16(66),0,-SAT_FX16(115)},
+    {-SAT_FX16(66),0,0},              {SAT_FX16(66),0,0},
+    {-SAT_FX16(66),0,SAT_FX16(115)},  {SAT_FX16(66),0,SAT_FX16(115)}
+};
+
+int match_leader(const Match *match)
+{
+    return (match->ball.blue > match->ball.orange) - (match->ball.blue < match->ball.orange);
+}
+
+static void place_cars(Match *match)
+{
+    kickoff(&match->cars[BLUE],&match->ball);
+    drive_spawn(&match->cars[ORANGE],SAT_FX16(70),SAT_FX16(180));
+    if (match->mode == TEAMS) {
+        /* The mates start behind, each to the right of its captain. */
+        drive_spawn(&match->cars[BLUE_MATE],-SAT_FX16(95),0);
+        drive_spawn(&match->cars[ORANGE_MATE],SAT_FX16(95),SAT_FX16(180));
+        drive_shift(&match->cars[BLUE_MATE],-SAT_FX16(28));
+        drive_shift(&match->cars[ORANGE_MATE],SAT_FX16(28));
+    }
+    /* The bots plan on different ticks, to spread the work. */
+    for (unsigned i = 0; i < MAX_CARS; ++i) match->bots[i] = (Bot){.remaining = i/2*6};
+    match->events |= EVENT_RESET;
+    if (match->mode == PRACTICE) {
+        match->phase = PLAY;
+        match->timer = 0;
+        return;
+    }
+    /* Half a tank: the pads are worth a detour. */
+    for (unsigned i = 0; i < match->car_count; ++i) match->cars[i].fuel = MAX_FUEL/2;
+    for (unsigned i = 0; i < PAD_COUNT; ++i) match->pads[i] = 0;
+    match->phase = COUNTDOWN;
+    match->timer = COUNTDOWN_TICKS;
+}
+
+void match_start(Match *match, MatchMode mode)
+{
+    *match = (Match){
+        .mode = mode, .clock = MATCH_TICKS,
+        .car_count = mode == PRACTICE ? 1 : mode == TEAMS ? 4 : 2
+    };
+    place_cars(match);
+    /* Beside the ball, facing a wall: the shortest way to the ceiling. */
+    if (mode == PRACTICE) drive_spawn(&match->cars[BLUE],SAT_FX16(20),SAT_FX16(90));
+}
+
+static int human(const Match *match, unsigned car)
+{
+    return car == BLUE || (car == ORANGE && match->mode == LOCAL) || (car == BLUE_MATE && match->partner);
+}
+
+static int pick_up(const Drive *car, const sat_vec3_t *pad)
+{
+    const sat_fx16_t reach = SAT_FX16(5);
+    return car->fuel < MAX_FUEL && car->center.y < SAT_FX16(3.5) &&
+           sat_fx16_abs(car->center.x - pad->x) < reach && sat_fx16_abs(car->center.z - pad->z) < reach;
+}
+
+static void update_pads(Match *match)
+{
+    for (unsigned i = 0; i < PAD_COUNT; ++i) {
+        if (match->pads[i]) {
+            --match->pads[i];
+            continue;
+        }
+        for (unsigned k = 0; k < match->car_count; ++k) {
+            Drive *car = &match->cars[k];
+            if (!pick_up(car,&pad_places[i])) continue;
+            car->fuel = SAT_MIN(MAX_FUEL,car->fuel + PAD_FUEL);
+            match->pads[i] = PAD_RESPAWN;
+            if (human(match,k)) match->events |= EVENT_PICKUP;
+        }
+    }
+}
+
+static void finish(Match *match)
+{
+    match->phase = OVER;
+    match->timer = 0;
+    match->events |= EVENT_OVER;
+}
+
+static void run_clock(Match *match)
+{
+    if (match->overtime) {
+        ++match->clock;
+        return;
+    }
+    --match->clock;
+    if (match->clock && match->clock <= 5*60 && match->clock % 60 == 0) match->events |= EVENT_BEEP;
+    if (match->clock) return;
+    if (match_leader(match)) {
+        finish(match);
+    } else {
+        match->overtime = 1;
+        place_cars(match);
+    }
+}
+
+static void play(Match *match)
+{
+    if (match->timer) --match->timer;
+    const int goal = ball_play(&match->ball,match->cars,match->car_count);
+    if (match->mode == PRACTICE) match->cars[BLUE].fuel = MAX_FUEL;
+    else update_pads(match);
+    if (goal) {
+        /* The clock stops until the next kickoff. */
+        match->scorer = goal;
+        match->phase = GOAL;
+        match->timer = GOAL_TICKS;
+        match->events |= EVENT_GOAL;
+    } else if (match->mode != PRACTICE) {
+        run_clock(match);
+    }
+}
+
+static void touch_cars(Match *match)
+{
+    for (unsigned i = 1; i < match->car_count; ++i)
+        for (unsigned k = 0; k < i; ++k) car_contact(&match->cars[k],&match->cars[i]);
+}
+
+static sat_fx16_t flat_distance(const sat_vec3_t *a, const sat_vec3_t *b)
+{
+    return sat_fx16_abs(a->x - b->x) + sat_fx16_abs(a->z - b->z);
+}
+
+/* How far a car is from playing the ball. Having to come back around it costs
+   extra. */
+static sat_fx16_t ball_reach(const Match *match, unsigned index)
+{
+    const Drive *car = &match->cars[index];
+    const sat_fx16_t ahead = car->center.z - match->ball.position.z;
+    sat_fx16_t reach = flat_distance(&car->center,&match->ball.position);
+    if (index % 2 ? ahead < 0 : ahead > 0) reach += SAT_FX16(30);
+    return reach;
+}
+
+static void turn_around(sat_vec3_t *v)
+{
+    v->x = -v->x;
+    v->z = -v->z;
+}
+
+static Controls think(Match *match, unsigned index)
+{
+    Bot *bot = &match->bots[index];
+    const Drive *car = &match->cars[index];
+    if (match->car_count > 2) {
+        /* One car of a side plays the ball. The margin keeps the two from
+           swapping all the time. */
+        const sat_fx16_t lead = ball_reach(match,index) - ball_reach(match,index ^ 2);
+        const int support = bot->support ? lead > -SAT_FX16(8) : lead > SAT_FX16(8);
+        if (support != bot->support) bot->remaining = 0;
+        bot->support = support;
+    }
+    /* The closest other car is the one to steer around. */
+    const Drive *other = NULL;
+    for (unsigned i = 0; i < match->car_count; ++i) {
+        if (i == index) continue;
+        if (!other || flat_distance(&match->cars[i].center,&car->center) <
+                      flat_distance(&other->center,&car->center)) other = &match->cars[i];
+    }
+    if (index % 2) return bot_input(bot,car,&match->ball,other);
+    /* The bot knows how to play for orange. Blue sees the pitch turned around. */
+    Drive self = *car, obstacle = *other;
+    Ball ball = match->ball;
+    turn_around(&self.center);
+    turn_around(&self.forward);
+    turn_around(&self.up);
+    turn_around(&obstacle.center);
+    turn_around(&ball.position);
+    turn_around(&ball.velocity);
+    return bot_input(bot,&self,&ball,&obstacle);
+}
+
+void match_tick(Match *match, const Controls *first, const Controls *second)
+{
+    /* The cars wait at the kickoff and roll to a stop at the end. */
+    const int still = match->phase == COUNTDOWN || match->phase == OVER;
+    Controls inputs[MAX_CARS] = {0};
+    for (unsigned i = 0; i < match->car_count && !still; ++i) {
+        if (human(match,i)) inputs[i] = i == BLUE ? *first : *second;
+        else if (match->phase == PLAY) inputs[i] = think(match,i);
+    }
+    for (unsigned i = 0; i < match->car_count; ++i) drive_apply(&match->cars[i],&inputs[i]);
+
+    switch (match->phase) {
+    case COUNTDOWN:
+        if (match->timer % 60 == 0) match->events |= EVENT_BEEP;
+        if (--match->timer) break;
+        match->phase = PLAY;
+        match->timer = GO_TICKS;
+        match->events |= EVENT_GO;
+        break;
+    case PLAY:
+        play(match);
+        break;
+    case GOAL:
+        /* A victory lap without the ball. */
+        touch_cars(match);
+        if (--match->timer) break;
+        if (match->overtime) finish(match);
+        else place_cars(match);
+        break;
+    case OVER:
+        touch_cars(match);
+        break;
+    }
+}

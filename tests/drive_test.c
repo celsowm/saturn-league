@@ -1,5 +1,5 @@
 #include "drive.h"
-#include "bot.h"
+#include "match.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -124,8 +124,7 @@ static void kickoff_goal(void)
         ball_tick(&ball, &car, NULL);
     }
     assert(ball.blue == 1 && ball.orange == 0);
-    assert(ball.position.z == 0 && car.center.z == -SAT_FX16(70));
-    puts("Kickoff, goal and reset: OK");
+    puts("Kickoff and goal: OK");
 }
 
 static void second_player_goal(void)
@@ -139,8 +138,7 @@ static void second_player_goal(void)
         ball_tick(&ball, &car, &opponent);
     }
     assert(ball.orange == 1 && ball.blue == 0);
-    assert(opponent.center.z == SAT_FX16(70));
-    puts("Second player goal and reset: OK");
+    puts("Second player goal: OK");
 }
 
 static void boost_and_jump(void)
@@ -247,7 +245,6 @@ static void bot_match(void)
             ball_tick(&ball,&car,&bot);
         }
         assert(ball.orange == 1 && !ball.blue);
-        assert(bot.center.z == SAT_FX16(70) && ball.position.z == 0);
         printf("Bot goal, initial X %d, %d ticks\n",offsets[i],tick-1);
     }
 }
@@ -328,8 +325,112 @@ static void contested_ball(void)
     puts("Simultaneous shot and car contact: OK");
 }
 
+static void run(Match *match, const Controls *blue, const Controls *orange, unsigned ticks)
+{
+    while (ticks--) match_tick(match,blue,orange);
+}
+
+static void match_rules(void)
+{
+    static Match match;
+    const Controls idle = {0}, gas = {.throttle = SAT_FX16_ONE, .boost = 1};
+
+    /* Nobody moves before GO, and the clock waits for it. */
+    match_start(&match,LOCAL);
+    run(&match,&gas,&gas,COUNTDOWN_TICKS - 1);
+    assert(match.phase == COUNTDOWN && match.clock == MATCH_TICKS);
+    assert(sat_fx16_abs(match.cars[BLUE].center.z + SAT_FX16(70)) < SAT_FX16(.05));
+    assert(match.cars[BLUE].fuel == MAX_FUEL/2);
+    run(&match,&idle,&idle,1);
+    assert(match.phase == PLAY && (match.events & EVENT_GO));
+
+    /* A goal stops the clock, celebrates and comes back to a kickoff. */
+    match.ball.position = (sat_vec3_t){0,BALL_RADIUS,ARENA_HALF_LENGTH};
+    match.ball.velocity.z = SAT_FX16(1);
+    run(&match,&idle,&idle,5);
+    assert(match.phase == GOAL && match.ball.blue == 1 && match.scorer == 1);
+    const unsigned clock = match.clock;
+    run(&match,&gas,&idle,GOAL_TICKS);
+    assert(match.phase == COUNTDOWN && match.clock == clock && match.ball.blue == 1);
+    assert(match.ball.position.z == 0 && match.cars[BLUE].center.z == -SAT_FX16(70));
+
+    /* The leader wins when the time is up. */
+    run(&match,&idle,&idle,COUNTDOWN_TICKS + clock);
+    assert(match.phase == OVER && match_leader(&match) == 1 && (match.events & EVENT_OVER));
+
+    /* A draw goes to overtime, which the next goal ends. */
+    match_start(&match,LOCAL);
+    run(&match,&idle,&idle,COUNTDOWN_TICKS + MATCH_TICKS);
+    assert(match.phase == COUNTDOWN && match.overtime);
+    run(&match,&idle,&idle,COUNTDOWN_TICKS + 600);
+    assert(match.phase == PLAY && match.clock == 600);
+    match.ball.position = (sat_vec3_t){0,BALL_RADIUS,-ARENA_HALF_LENGTH};
+    match.ball.velocity.z = -SAT_FX16(1);
+    run(&match,&idle,&idle,5 + GOAL_TICKS);
+    assert(match.phase == OVER && match_leader(&match) == -1);
+
+    /* A pad refills once, then needs time. */
+    match_start(&match,LOCAL);
+    run(&match,&idle,&idle,COUNTDOWN_TICKS);
+    match.cars[BLUE].center.x = pad_places[2].x;
+    match.cars[BLUE].center.z = pad_places[2].z;
+    match.cars[BLUE].fuel = 10;
+    run(&match,&idle,&idle,1);
+    assert(match.cars[BLUE].fuel == 10 + PAD_FUEL && match.pads[2] == PAD_RESPAWN);
+    run(&match,&idle,&idle,PAD_RESPAWN);
+    assert(match.cars[BLUE].fuel == 10 + PAD_FUEL && !match.pads[2]);
+    run(&match,&idle,&idle,1);
+    assert(match.cars[BLUE].fuel == MAX_FUEL);
+
+    /* Practice has neither clock nor opponent, and a full tank. */
+    match_start(&match,PRACTICE);
+    run(&match,&gas,&idle,MATCH_TICKS + 1000);
+    assert(match.clock == MATCH_TICKS && match.phase == PLAY && match.cars[BLUE].fuel == MAX_FUEL);
+    puts("Countdown, goal, full time, overtime, pads and practice: OK");
+
+    /* A whole match against the CPU with an idle player. */
+    match_start(&match,CPU);
+    unsigned ticks = 0, refills = 0, dry = 0;
+    while (match.phase != OVER && ++ticks < 20000) {
+        const int before = match.cars[ORANGE].fuel;
+        match_tick(&match,&idle,&idle);
+        refills += match.cars[ORANGE].fuel > before && match.phase == PLAY;
+        dry += !match.cars[ORANGE].fuel;
+    }
+    assert(match.phase == OVER && match_leader(&match) == -1);
+    printf("CPU match: %u-%u in %u ticks, %u refills, %u ticks without boost\n",
+           match.ball.orange,match.ball.blue,ticks,refills,dry);
+
+    /* Two against two: a partner drives the blue mate, nobody else does. */
+    match_start(&match,TEAMS);
+    match.partner = 1;
+    run(&match,&idle,&idle,COUNTDOWN_TICKS);
+    assert(sat_fx16_abs(match.cars[BLUE_MATE].center.x + match.cars[ORANGE_MATE].center.x) < SAT_FX16(.1));
+    const sat_fx16_t start = match.cars[BLUE_MATE].center.z;
+    run(&match,&idle,&gas,60);
+    assert(match.cars[BLUE_MATE].center.z > start + SAT_FX16(5));
+    assert(sat_fx16_abs(match.cars[BLUE].center.z + SAT_FX16(70)) < SAT_FX16(.1));
+
+    /* A whole match with an idle player: the mate has to play the ball. */
+    match_start(&match,TEAMS);
+    unsigned mate_touches = 0, crowded = 0;
+    for (ticks = 0; match.phase != OVER && ticks < 30000; ++ticks) {
+        match_tick(&match,&idle,&idle);
+        if (match.phase != PLAY) continue;
+        sat_vec3_t gap;
+        sat_vec3_sub(&gap,&match.ball.position,&match.cars[BLUE_MATE].center);
+        mate_touches += sat_vec3_length(&gap) < SAT_FX16(3.8);
+        sat_vec3_sub(&gap,&match.cars[ORANGE].center,&match.cars[ORANGE_MATE].center);
+        crowded += sat_vec3_length(&gap) < SAT_FX16(8);
+    }
+    assert(match.phase == OVER && mate_touches);
+    printf("2x2 match: %u-%u in %u ticks, mate at the ball for %u, orange pair crowded for %u\n",
+           match.ball.orange,match.ball.blue,ticks,mate_touches,crowded);
+}
+
 int main(void)
 {
+    match_rules();
     ball_forecast();
     bot_match();
     bot_defense();
