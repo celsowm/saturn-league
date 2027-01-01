@@ -312,9 +312,10 @@ void drive_camera_points(const Drive *car, sat_vec3_t *eye, sat_vec3_t *target)
 {
     *eye = car->center;
     *target = car->center;
-    add_scaled(eye, &car->up, SAT_FX16(2.45));
-    add_scaled(eye, &car->forward, SAT_FX16(-5.5));
+    add_scaled(eye, &car->up, SAT_FX16(3.6));
+    add_scaled(eye, &car->forward, SAT_FX16(-7));
     add_scaled(target, &car->forward, SAT_FX16(4.6));
+    add_scaled(target, &car->up, SAT_FX16(.7));
 
     /* The chase offset can put the eye outside a bend even with all four
        wheels on the track. Slide it inside, leaving room for the near plane. */

@@ -38,6 +38,14 @@ newmtl sign_orange
 Kd 1 1 1
 map_Kd sign_orange.png
 
+newmtl side_blue
+Kd 1 1 1
+map_Kd side_blue.png
+
+newmtl side_orange
+Kd 1 1 1
+map_Kd side_orange.png
+
 newmtl net_blue
 Kd 1 1 1
 map_Kd net_blue.png

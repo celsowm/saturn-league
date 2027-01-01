@@ -24,6 +24,8 @@
    320 x 224 units. */
 enum { WIDTH = 640, HEIGHT = 224, VIEW_WIDTH = 320, SCALE_X = WIDTH/VIEW_WIDTH, FACES = 1800 };
 enum { MATERIALS = 40 };
+/* Textures of the boards, in the order of stadium.obj. */
+enum { SIDE_BLUE = 4, SIDE_ORANGE = 5, SIGN_ORANGE = 6, SIGN_BLUE = 14 };
 enum { ARENA_FACES = STADIUM_FACE_COUNT + FLOOR_FACE_COUNT };
 enum { HUD_COMMANDS = 72 };
 enum { GEOMETRY_TIMEOUT = 60000, MAX_SIMULATION_STEPS = 8 };
@@ -228,25 +230,28 @@ static uint16_t dominant_color(const sat_model_texture_asset_t *source,
    their own colour. Panels too small to split still get a solid fallback;
    without one the painter drops the whole panel. */
 enum { GRID = 4 };
+static const uint16_t no_fill[GRID * GRID];
 static sat_indexed_tiled_quad3_t turf[FLOOR_TEXTURE_COUNT], turf_split[FLOOR_TEXTURE_COUNT];
 static sat_indexed_tiled_quad3_t walls[STADIUM_TEXTURE_COUNT], wall_split[STADIUM_TEXTURE_COUNT];
+/* The same walls in 2 x 2 cells, for when they are far to the side. */
+static sat_indexed_tiled_quad3_t wall_halves[STADIUM_TEXTURE_COUNT];
 
 static void split_texture(sat_indexed_tiled_quad3_t *region, const sat_vdp1_texture_t *full,
-                          const sat_model_texture_asset_t *source)
+                          const sat_model_texture_asset_t *source, unsigned grid)
 {
-    static sat_vdp1_texture_t cells[(FLOOR_TEXTURE_COUNT + STADIUM_TEXTURE_COUNT) * GRID*GRID];
+    static sat_vdp1_texture_t cells[(FLOOR_TEXTURE_COUNT + STADIUM_TEXTURE_COUNT) * GRID*GRID + STADIUM_TEXTURE_COUNT * 4];
     static uint16_t colors[sizeof(cells) / sizeof(*cells)];
-    static uint8_t scratch[32 * 32];
+    static uint8_t scratch[64 * 32];
     static unsigned used;
-    const unsigned width = source->width / GRID, height = source->height / GRID;
+    const unsigned width = source->width / grid, height = source->height / grid;
     *region = (sat_indexed_tiled_quad3_t){
-        .full = full, .grid = GRID, .cells = &cells[used], .cell_rgb555 = &colors[used]
+        .full = full, .grid = grid, .cells = &cells[used], .cell_rgb555 = &colors[used]
     };
     SAT_PANIC_IF_ERROR(sat_upload_indexed8_grid(
         source->pixels, source->width, source->height, source->width,
-        full->palette, GRID, &cells[used], scratch, sizeof(scratch), NULL, NULL));
-    for (unsigned k = 0; k < GRID * GRID; ++k)
-        colors[used++] = dominant_color(source, k % GRID * width, k / GRID * height,
+        full->palette, grid, &cells[used], scratch, sizeof(scratch), NULL, NULL));
+    for (unsigned k = 0; k < grid * grid; ++k)
+        colors[used++] = dominant_color(source, k % grid * width, k / grid * height,
                                         width, height);
 }
 
@@ -261,12 +266,14 @@ static void prepare_arena_material(Model *model, unsigned i,
     if (pixel == source->pixel_count) {
         material->kind = SAT_SCENE3D_INDEXED_SOLID;
     } else if (model == &floor_model) {
-        split_texture(&turf[i], full, source);
+        split_texture(&turf[i], full, source, GRID);
         turf_split[i] = turf[i];
         material->kind = SAT_SCENE3D_INDEXED_TILED;
         material->tiled = &turf[i];
     } else if (source->width % (8 * GRID) == 0 && source->height % GRID == 0) {
-        split_texture(&walls[i], full, source);
+        split_texture(&walls[i], full, source, GRID);
+        split_texture(&wall_halves[i], full, source, 2);
+        wall_halves[i].cell_rgb555 = no_fill;
         wall_split[i] = walls[i];
         material->kind = SAT_SCENE3D_INDEXED_TILED;
         material->tiled = &walls[i];
@@ -280,7 +287,6 @@ static void prepare_arena_material(Model *model, unsigned i,
    full texture because none of them can be seen. */
 static void hide_panel(sat_indexed_tiled_quad3_t *region, sat_vdp1_texture_t cells[4])
 {
-    static const uint16_t no_fill[4];
     for (unsigned i = 0; i < 4; ++i) {
         cells[i] = *region->full;
         cells[i].width /= 2;
@@ -291,15 +297,36 @@ static void hide_panel(sat_indexed_tiled_quad3_t *region, sat_vdp1_texture_t cel
     region->cell_rgb555 = no_fill;
 }
 
+/* Whether a wall panel between two ground points reaches the view and has to be
+   split, because it touches the eye plane or ends too far off the screen. The margins cover its height seen by a camera that
+   looks slightly up or down. */
+static int cut_panel_shows(const sat_vec3_t *eye, const sat_vec3_t *forward, const sat_mat4_t *view,
+                           sat_fx16_t tan_x, sat_fx16_t x0, sat_fx16_t z0, sat_fx16_t x1, sat_fx16_t z1)
+{
+    const sat_fx16_t x[2] = {x0 - eye->x, x1 - eye->x}, z[2] = {z0 - eye->z, z1 - eye->z};
+    sat_fx16_t ahead[2], across[2];
+    for (int i = 0; i < 2; ++i) {
+        ahead[i] = sat_fx16_mul(x[i],forward->x) + sat_fx16_mul(z[i],forward->z);
+        across[i] = sat_fx16_mul(x[i],view->m[0]) + sat_fx16_mul(z[i],view->m[2]);
+    }
+    const int far = ahead[1] > ahead[0];
+    if (ahead[far] < -SAT_FX16(10)) return 0;
+    if (ahead[!far] > SAT_FX16(30) &&
+        sat_fx16_abs(across[!far]) < sat_fx16_mul(ahead[!far],tan_x)) return 0;
+    /* Going forward along the panel its bearing only gets closer to the axis. */
+    return (across[0] > 0) != (across[1] > 0) ||
+           sat_fx16_abs(across[far]) < sat_fx16_mul(ahead[far] + SAT_FX16(10),tan_x) + SAT_FX16(4);
+}
+
 /* Clipping a cut cell to a solid costs far more than drawing a whole one, and
    most cut cells lie outside the view. A cell without a colour is skipped, so
    only the ones that can reach the screen keep theirs. */
 static void select_arena_detail(const sat_vec3_t *eye, const sat_vec3_t *forward,
                                 const sat_mat4_t *view, int focal, int floor_panels)
 {
-    enum { PLANES = 5 };
+    enum { PLANES = 5, CUT_PANELS = 6 };
     static uint16_t visible[FLOOR_TEXTURE_COUNT][GRID * GRID];
-    static sat_vdp1_texture_t turf_stub[FLOOR_TEXTURE_COUNT][4], wall_stub[2][4];
+    static sat_vdp1_texture_t turf_stub[FLOOR_TEXTURE_COUNT][4], wall_stub[CUT_PANELS][4];
     /* Half the diagonal of a turf cell. */
     const sat_fx16_t radius = SAT_FX16(8.3);
     const sat_fx16_t tan_x = SAT_FX16(VIEW_WIDTH/2) / focal, tan_y = SAT_FX16(HEIGHT/2) / focal;
@@ -365,13 +392,42 @@ static void select_arena_detail(const sat_vec3_t *eye, const sat_vec3_t *forward
         if (!shown) hide_panel(&turf[i], turf_stub[i]);
     }
 
-    /* A 47-unit ramp panel cut by the eye plane only reaches into the view
-       when its wall is close enough. Textures 0 and 1 are the two ramps. */
-    const sat_fx16_t gap = ARENA_HALF_WIDTH - ARENA_RADIUS - sat_fx16_abs(eye->x);
-    const int near_ramp = gap < SAT_FX16(48) + 48*sat_fx16_mul(tan_x,tan_x)/2;
-    for (unsigned i = 0; i < 2; ++i) {
+    /* The wall panels that need splitting are mostly beside the camera, out of
+       view. Panels share one texture per team, so a texture keeps its cells when
+       any of its cut panels shows. The material order comes from stadium.obj. */
+    enum { RAMP, SIDE, END };
+    static const struct { uint8_t texture, place; int8_t team; } cut[CUT_PANELS] = {
+        {0,RAMP,1}, {1,RAMP,-1}, {SIDE_BLUE,SIDE,1}, {SIDE_ORANGE,SIDE,-1}, {SIGN_BLUE,END,1}, {SIGN_ORANGE,END,-1}
+    };
+    const int level = view->m[5] > SAT_FX16(.9);
+    /* A cell that cannot be drawn whole shows only when its wall is closer than
+       about the length of the cell. Farther away large cells without solid
+       fills look the same and cost a quarter as much. */
+    const sat_fx16_t reach = SAT_FX16_ONE + sat_fx16_mul(tan_x,tan_x)/2;
+    const sat_fx16_t side_gap = ARENA_HALF_WIDTH - sat_fx16_abs(eye->x);
+    const int close[] = {
+        [RAMP] = side_gap - ARENA_RADIUS < 30*reach, [SIDE] = side_gap < 53*reach,
+        [END] = ARENA_HALF_LENGTH - sat_fx16_abs(eye->z) < 44*reach
+    };
+    for (unsigned k = 0; k < CUT_PANELS; ++k) {
+        const unsigned i = cut[k].texture;
+        const int z_sign = -cut[k].team;
+        int shown = !level;
+        for (int side = -1; side <= 1 && !shown; side += 2) {
+            if (cut[k].place == END) {
+                shown = cut_panel_shows(eye,forward,view,tan_x, side*GOAL_HALF_WIDTH,z_sign*ARENA_HALF_LENGTH,
+                                        side*ARENA_HALF_WIDTH,z_sign*ARENA_HALF_LENGTH);
+                continue;
+            }
+            const int panels = cut[k].place == RAMP ? 4 : 2;
+            const sat_fx16_t x = side*(cut[k].place == RAMP ? ARENA_HALF_WIDTH - ARENA_RADIUS : ARENA_HALF_WIDTH);
+            const sat_fx16_t length = z_sign*ARENA_HALF_LENGTH/panels;
+            for (int n = 0; n < panels && !shown; ++n)
+                shown = cut_panel_shows(eye,forward,view,tan_x, x,n*length,x,(n+1)*length);
+        }
         walls[i] = wall_split[i];
-        if (!near_ramp) hide_panel(&walls[i], wall_stub[i]);
+        if (!shown) hide_panel(&walls[i], wall_stub[k]);
+        else if (level && !close[cut[k].place]) walls[i] = wall_halves[i];
     }
 }
 

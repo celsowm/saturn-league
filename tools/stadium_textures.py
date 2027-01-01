@@ -74,6 +74,44 @@ def field():
     (OUT/"field.pal").write_bytes(b"".join(word.to_bytes(2,"big") for word in words))
 
 
+# 5 x 7 letters, one row per string.
+LETTERS = {
+    "S": "01111 10000 10000 01110 00001 00001 11110", "A": "01110 10001 10001 11111 10001 10001 10001",
+    "T": "11111 00100 00100 00100 00100 00100 00100", "U": "10001 10001 10001 10001 10001 10001 01110",
+    "R": "11110 10001 10001 11110 10100 10010 10001", "N": "10001 11001 10101 10101 10011 10001 10001",
+    "L": "10000 10000 10000 10000 10000 10000 11111", "E": "11111 10000 10000 11110 10000 10000 11111",
+    "G": "01111 10000 10000 10011 10001 10001 01111",
+}
+
+
+def board(color):
+    """The name between two team-coloured rails. Letters are 6 x 14 dots, with
+    thick strokes, because the VDP1 drops dots when it shrinks a texture."""
+    image = Image.new("RGB", (128,24), "#16275a")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0,0,127,2), fill=color)
+    draw.rectangle((0,21,127,23), fill=color)
+    text = "SATURN LEAGUE"
+    left = (128 - 8*len(text))//2 + 1
+    for index, letter in enumerate(text):
+        for row, bits in enumerate(LETTERS[letter].split() if letter != " " else ()):
+            for col, bit in enumerate(bits):
+                if bit == "1":
+                    x, y = left + index*8 + col, 5 + row*2
+                    draw.rectangle((x, y, x+1, y+1), fill=WHITE)
+    return image
+
+
+def side_board(color):
+    """The same board between two blocks of arrows, for a panel twice as long."""
+    image = Image.new("RGB", (192,24), color)
+    image.paste(board(color), (32,0))
+    draw = ImageDraw.Draw(image)
+    for x in (2, 16, 162, 176):
+        draw.polygon([(x,4),(x+5,4),(x+12,12),(x+5,19),(x,19),(x+7,12)], fill="#16275a")
+    return image
+
+
 def stands():
     rng = Random(88)
     for name, color in TEAMS.items():
@@ -88,15 +126,8 @@ def stands():
                 if rng.randrange(9)==0:
                     draw.line((x,y+4,x,y+1),fill=shirt)
         audience.save(OUT/f"crowd_{name}.png")
-        sign = Image.new("RGB",(128,16),DARK)
-        draw = ImageDraw.Draw(sign)
-        draw.rectangle((0,0,127,1),fill=color)
-        draw.rectangle((0,14,127,15),fill=color)
-        for x in range(0,128,32):
-            for offset in (0,8,16):
-                a = x+offset
-                draw.polygon([(a+2,4),(a+7,4),(a+13,8),(a+7,12),(a+2,12),(a+8,8)],fill=color)
-        sign.save(OUT/f"sign_{name}.png")
+        board(color).save(OUT/f"sign_{name}.png")
+        side_board(color).save(OUT/f"side_{name}.png")
         banner = Image.new("RGB",(128,16),DARK)
         draw = ImageDraw.Draw(banner)
         glyphs = {

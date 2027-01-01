@@ -35,10 +35,10 @@ def material(name, image, glow=0):
 
 def setup():
     for name in ("floor_blue", "floor_orange", "ramp_blue", "ramp_orange", "skyline", "lights", "crowd_blue", "crowd_orange", "sign_blue",
-                 "sign_orange", "net_blue", "net_orange", "score_blue", "score_orange"):
+                 "sign_orange", "side_blue", "side_orange", "net_blue", "net_orange", "score_blue", "score_orange"):
         image = bpy.data.images.load(str(OUT / (name+".png")))
         image.pack()
-        material(name, image, 3 if name == "lights" else .55 if name.startswith(("sign","score","ramp","skyline")) else 0)
+        material(name, image, 3 if name == "lights" else .55 if name.startswith(("sign","side","score","ramp","skyline")) else 0)
     for name, opacity in [("glass",.2), ("canopy",.045)]:
         mat = bpy.data.materials.new(name)
         mat.diffuse_color = (.03,.45,1,opacity)
@@ -57,7 +57,7 @@ def setup():
     pixels = []
     for _ in range(8):
         for color in colors.values():
-            rgb = [(val/255)**2.2 for val in bytes.fromhex(color)]
+            rgb = [val/255 for val in bytes.fromhex(color)]  # sRGB, stored as is
             pixels.extend([*rgb,1]*8)
     image.pixels[:] = pixels
     image.filepath_raw = str(OUT/"structure.png")
@@ -82,6 +82,9 @@ def mesh(name, vertices, faces, surface):
         coords = [((start+u)/64,v/8) for u,v in [(1,1),(7,1),(7,7),(1,7)]]
     else:
         coords = [(0,0),(1,0),(1,1),(0,1)]
+        if surface.startswith(("sign", "side", "score")):
+            # The importer flips Z, which would mirror the lettering.
+            coords = [(1-u,v) for u,v in coords]
 
     for face in data.polygons:
         for index, coord in zip(face.loop_indices, coords):
@@ -142,7 +145,7 @@ def shell():
     for side in (-1,1):
         for y in range(-HALF_LENGTH, HALF_LENGTH+1, 47):
             x = side*(HALF_WIDTH+.3)
-            v = [(x,y-.24,18),(x,y+.24,18),(x,y+.24,62),(x,y-.24,62)]
+            v = [(x,y-.24,27),(x,y+.24,27),(x,y+.24,62),(x,y-.24,62)]
             mesh("Rib",v[::-1] if side > 0 else v,[(0,1,2,3)],"steel")
         for y in range(-HALF_LENGTH, HALF_LENGTH, 47):
             x = side*(HALF_WIDTH+.4)
@@ -156,6 +159,15 @@ def shell():
         anchor = group("City",i*pi/2)
         skyline = panel("Skyline",-330,330,285,-30,285,215,"skyline")
         skyline.parent = anchor
+    # Boards stand on the lip of the ramps, just outside the glass.
+    group("Boards")
+    for side in (-1,1):
+        x = side*(HALF_WIDTH+.2)
+        for y in range(-HALF_LENGTH, HALF_LENGTH, 94):
+            team = "orange" if y >= 0 else "blue"
+            # Counterclockwise from the lower left, as a player sees it.
+            a, b = (y+94,y) if side > 0 else (y,y+94)
+            mesh("Board",[(x,a,18),(x,b,18),(x,b,27),(x,a,27)],[(0,1,2,3)],"side_"+team)
     group("Flat floor")
     for y in range(-HALF_LENGTH, HALF_LENGTH, 47):
         for column in range(4):
@@ -170,9 +182,10 @@ def shell():
 def end_wall(name,angle,team):
     anchor = group(name,angle)
     for lo,hi in [(-109,-33),(33,109)]:
-        panel("Wall",lo,hi,188,0,188,33,"steel")
-        panel("LED",lo,hi,187.9,6,187.9,15,"sign_"+team)
-        panel("Light strip",lo,hi,187.9,31,187.9,33,team)
+        # Stacked, not layered: the painter cannot order coplanar panels.
+        panel("Wall",lo,hi,188,0,188,17,"steel")
+        panel("LED",lo,hi,188,17,188,31,"sign_"+team)
+        panel("Light strip",lo,hi,188,31,188,33,team)
     panel("End wall",-109,109,188,33,188,36,"roof")
     for x in range(-109,109,109):
         for h in (36,58):
