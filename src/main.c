@@ -58,6 +58,7 @@ static sat_mat4_t mirrors[3];
 static Match match;
 static sat_scene3d_instance_t football, distant_ball, markings[FIELD_LINE_SETS];
 static int track_ball, rear_view;
+static unsigned orbit;   /* Ticks of the camera of the main menu. */
 
 /* The painter draws the passes in this order. */
 enum { ARENA, MARKINGS, SHADOWS, OBJECTS };
@@ -168,12 +169,16 @@ static void draw_fuel(int x, const Drive *driver, uint16_t tab)
         draw_box(x+5 + i*PITCH,TOP+12,1,5,hud_inks[PANEL]);
 }
 
-enum { MENU_CONTINUE, MENU_RESTART, MENU_MODE, MENU_ROWS };
-typedef struct {
-    int open, row;
-    MatchMode mode;
-} Menu;
-static Menu menu;
+/* The main menu runs over a match between bots. */
+typedef enum { MAIN_MENU, PLAYING, PAUSED } Screen;
+enum { MAIN_TIME = MODE_COUNT, MAIN_ROWS };
+enum { PAUSE_CONTINUE, PAUSE_RESTART, PAUSE_QUIT, PAUSE_ROWS };
+static const uint8_t match_minutes[] = {1,2,3,5};
+static struct {
+    Screen screen;
+    int main_row, pause_row;
+    unsigned time;      /* Index into match_minutes. */
+} menu;
 
 static void draw_clock(int y)
 {
@@ -197,16 +202,45 @@ static void draw_banner(const char *title, const char *line, TextStyle style, ui
     draw_label(line,VIEW_WIDTH/2,TOP+40,TEXT_WHITE);
 }
 
-static void draw_menu(void)
+static void draw_rows(const char *const rows[], int count, int chosen, int left, int top)
 {
-    static const char *const modes[MODE_COUNT] = {"< VS CPU >","< 2 PLAYERS >","< 2 VS 2 >","< PRACTICE >"};
-    const char *const rows[MENU_ROWS] = {"CONTINUE","RESTART",modes[menu.mode]};
-    enum { LEFT = 86, TOP = 58, LIST = TOP + 42, ROW = 15, WIDE = VIEW_WIDTH - 2*LEFT };
-    draw_plate(LEFT,TOP,WIDE,92,hud_inks[TEAM_BLUE]);
-    text_draw(TEXT_TITLE,TEXT_WHITE,"PAUSE",WIDTH/2,TOP+4);
-    draw_box(LEFT+8,LIST-3 + menu.row*ROW,WIDE-16,13,hud_inks[EMPTY]);
-    for (int i = 0; i < MENU_ROWS; ++i)
-        draw_label(rows[i],VIEW_WIDTH/2,LIST + i*ROW,i == menu.row ? TEXT_GOLD : TEXT_WHITE);
+    enum { ROW = 15 };
+    draw_box(left,top-3 + chosen*ROW,VIEW_WIDTH - 2*left,13,hud_inks[EMPTY]);
+    for (int i = 0; i < count; ++i)
+        draw_label(rows[i],VIEW_WIDTH/2,top + i*ROW,i == chosen ? TEXT_GOLD : TEXT_WHITE);
+}
+
+static void draw_pause_menu(void)
+{
+    const int over = match.phase == OVER;
+    const char *const rows[PAUSE_ROWS] = {"CONTINUE",over ? "REMATCH" : "RESTART","MAIN MENU"};
+    /* A finished match has nothing to continue. */
+    const int first = over ? PAUSE_RESTART : PAUSE_CONTINUE;
+    enum { LEFT = 86, TOP = 58 };
+    draw_plate(LEFT,TOP,VIEW_WIDTH - 2*LEFT,47 + 15*(PAUSE_ROWS - first),hud_inks[TEAM_BLUE]);
+    text_draw(TEXT_TITLE,TEXT_WHITE,over ? "MENU" : "PAUSE",WIDTH/2,TOP+4);
+    draw_rows(rows + first,PAUSE_ROWS - first,menu.pause_row - first,LEFT+8,TOP+42);
+}
+
+static void draw_main_menu(void)
+{
+    static const char *const hints[MAIN_ROWS] = {
+        [CPU] = "YOU AGAINST THE CPU", [LOCAL] = "TWO CONTROLLERS ON ONE SCREEN",
+        [TEAMS] = "YOU AND A MATE AGAINST TWO CARS", [PRACTICE] = "NO CLOCK AND ENDLESS BOOST",
+        [MAIN_TIME] = "LENGTH OF A MATCH"
+    };
+    char time[] = "TIME < 0 MIN >";
+    time[7] = '0' + match_minutes[menu.time];
+    const char *const rows[MAIN_ROWS] = {
+        [CPU] = "1 VS 1", [LOCAL] = "2 PLAYERS", [TEAMS] = "2 VS 2", [PRACTICE] = "PRACTICE", [MAIN_TIME] = time
+    };
+    enum { LEFT = 84, TOP = 92 };
+    text_draw(TEXT_TITLE,TEXT_BLUE,"SATURN",WIDTH/2,16);
+    text_draw(TEXT_TITLE,TEXT_ORANGE,"LEAGUE",WIDTH/2,50);
+    draw_plate(LEFT,TOP,VIEW_WIDTH - 2*LEFT,84,hud_inks[TEAM_BLUE]);
+    draw_rows(rows,MAIN_ROWS,menu.main_row,LEFT+8,TOP+9);
+    draw_box(0,200,VIEW_WIDTH,13,hud_inks[PANEL]);
+    draw_label(hints[menu.main_row],VIEW_WIDTH/2,203,TEXT_WHITE);
 }
 
 /* The colours of whoever is ahead: above zero for the blue side. */
@@ -217,8 +251,8 @@ static void draw_side_banner(int side, const char *title, const char *line)
 
 static void draw_messages(void)
 {
-    if (menu.open) {
-        draw_menu();
+    if (menu.screen == PAUSED) {
+        draw_pause_menu();
         return;
     }
     switch (match.phase) {
@@ -242,7 +276,7 @@ static void draw_messages(void)
         const int leader = match_leader(&match);
         draw_side_banner(leader,match.mode == LOCAL ? (leader > 0 ? "P1 WINS" : "P2 WINS")
                                                     : (leader > 0 ? "YOU WIN" : "CPU WINS"),
-                         "PRESS START FOR A REMATCH");
+                         "PRESS START");
         break;
     }
     }
@@ -257,6 +291,10 @@ static void draw_hud(void)
             SAT_RGB555(31,12,2), SAT_RGB555(3,21,31)
         };
         for (unsigned i = 0; i < HUD_INKS; ++i) hud_inks[i] = palette_ink(colors[i]);
+    }
+    if (menu.screen == MAIN_MENU) {
+        draw_main_menu();
+        return;
     }
     const uint16_t orange = hud_inks[TEAM_ORANGE], blue = hud_inks[TEAM_BLUE];
     /* Name, score, clock, score, name. */
@@ -986,12 +1024,9 @@ static void draw_other_car(unsigned index, const sat_vec3_t *eye, const sat_mat4
     draw_car_shadow(driver);
 }
 
-static void draw(void)
+/* The camera behind the player's car. Returns the field of view. */
+static sat_fx16_t follow_car(sat_vec3_t *eye, sat_vec3_t *target, sat_vec3_t *up)
 {
-    pose_car(&match.cars[BLUE], &car_matrix);
-    sat_mat4_t view;
-    sat_camera3d_t camera;
-    sat_vec3_t eye, target;
     Drive view_car = match.cars[BLUE];
     if (match.cars[BLUE].airborne && sat_vec3_length(&match.cars[BLUE].launch_up)) {
         /* The second impulse consumes the jump window, but the camera keeps
@@ -1016,7 +1051,7 @@ static void draw(void)
         if (sat_vec3_length(&facing) > SAT_FX16(.5))
             sat_vec3_normalize(&view_car.forward,&facing);
     }
-    drive_camera_points(&view_car, &eye, &target);
+    drive_camera_points(&view_car, eye, target);
     sat_vec3_t ball_offset;
     sat_vec3_sub(&ball_offset, &match.ball.position, &match.cars[BLUE].center);
     const sat_fx16_t ahead = sat_vec3_dot(&ball_offset, &match.cars[BLUE].forward);
@@ -1026,13 +1061,34 @@ static void draw(void)
             /* Looking up any further pushes the car under the bottom bar. */
             sat_vec3_t shift;
             sat_vec3_scale(&shift,&view_car.up,SAT_MIN(SAT_FX16(1.25),lift/4));
-            sat_vec3_add(&target,&target,&shift);
+            sat_vec3_add(target,target,&shift);
         }
     }
-    const sat_fx16_t fov = SAT_FX16(64) + SAT_MIN(SAT_FX16(29), sat_fx16_abs(match.cars[BLUE].speed)*15);
-    SAT_PANIC_IF_ERROR(sat_camera3d_init(&camera, &eye, &target, &view_car.up,
+    *up = view_car.up;
+    return SAT_FX16(64) + SAT_MIN(SAT_FX16(29), sat_fx16_abs(match.cars[BLUE].speed)*15);
+}
+
+/* Around the pitch for the main menu, low enough for the turf of the VDP2. */
+static sat_fx16_t circle_pitch(sat_vec3_t *eye, sat_vec3_t *target, sat_vec3_t *up)
+{
+    const sat_fx16_t angle = orbit*(SAT_FX16_ONE/12);
+    *eye = (sat_vec3_t){72*sat_sin_deg(angle),SAT_FX16(13),-120*sat_cos_deg(angle)};
+    *target = (sat_vec3_t){0,SAT_FX16(9),0};
+    *up = (sat_vec3_t){0,SAT_FX16_ONE,0};
+    return SAT_FX16(64);
+}
+
+static void draw(void)
+{
+    const int demo = menu.screen == MAIN_MENU;
+    pose_car(&match.cars[BLUE], &car_matrix);
+    sat_mat4_t view;
+    sat_camera3d_t camera;
+    sat_vec3_t eye, target, up;
+    const sat_fx16_t fov = demo ? circle_pitch(&eye,&target,&up) : follow_car(&eye,&target,&up);
+    SAT_PANIC_IF_ERROR(sat_camera3d_init(&camera, &eye, &target, &up,
                        fov, SAT_FX16(320.0/224), SAT_FX16(.25), SAT_FX16(480)));
-    SAT_PANIC_IF_ERROR(sat_mat4_look_at(&view,&eye,&target,&view_car.up));
+    SAT_PANIC_IF_ERROR(sat_mat4_look_at(&view,&eye,&target,&up));
     SAT_PANIC_IF_ERROR(sat_scene_begin(&scene,&camera,SAT_FX16(.25),WIDTH,HEIGHT,HUD_COMMANDS));
     const int focal = 112*sat_cos_deg(fov/2)/sat_sin_deg(fov/2);
     const int floor_panels = !background_place_turf(&view,&eye,fov,SAT_FX16(.25),SAT_FX16(480));
@@ -1052,18 +1108,22 @@ static void draw(void)
     const sat_vec3_t to_center = {-eye.x,0,-eye.z};
     if (!floor_panels && sat_vec3_dot(&to_center,&scene.faces.forward) > SAT_FX16(28))
         draw_markings(FAR_CIRCLE);
-    for (unsigned i = 1; i < match.car_count; ++i) draw_other_car(i,&eye,&view,VIEW_WIDTH/2*SAT_FX16_ONE/focal);
-    draw_reflection();
-    draw_car_shadow(&match.cars[BLUE]);
+    for (unsigned i = !demo; i < match.car_count; ++i) draw_other_car(i,&eye,&view,VIEW_WIDTH/2*SAT_FX16_ONE/focal);
+    if (!demo) {
+        draw_reflection();
+        draw_car_shadow(&match.cars[BLUE]);
+    }
     /* A scored ball is gone until the next kickoff. */
     const int scored = match.phase == GOAL || (match.phase == OVER && match.overtime);
     if (!scored) draw_ball_shadow();
     draw_pads(&view);
     if (match.phase == GOAL) draw_burst(&view);
-    /* After the mate, who borrows this model. */
-    animate_wheels(&car,&match.cars[BLUE],raio_vertices,SAT_FX16(.304338));
-    draw_model(&car);
-    draw_boost(&match.cars[BLUE]);
+    if (!demo) {
+        /* After the mate, who borrows this model. */
+        animate_wheels(&car,&match.cars[BLUE],raio_vertices,SAT_FX16(.304338));
+        draw_model(&car);
+        draw_boost(&match.cars[BLUE]);
+    }
     ball_matrix = match.ball.rotation;
     ball_matrix.m[3] = match.ball.position.x;
     ball_matrix.m[7] = match.ball.position.y;
@@ -1099,28 +1159,69 @@ static Controls read_controls(unsigned port, const sat_pad_state_t *pad)
     return controls;
 }
 
-static void restart(MatchMode mode)
+static void start_match(MatchMode mode)
 {
     const int partner = match.partner && mode == TEAMS;
     match_start(&match,mode);
+    match.clock = match_minutes[menu.time]*MATCH_TICKS;
     match.partner = partner;
-    audio_confirm();
+    menu.screen = PLAYING;
 }
 
-static void use_menu(uint16_t pressed)
+static void start_demo(void)
 {
-    const int turn = !!(pressed & SAT_PAD_RIGHT) - !!(pressed & SAT_PAD_LEFT);
-    const int confirm = !!(pressed & (SAT_PAD_A|SAT_PAD_B|SAT_PAD_C));
-    if (pressed & SAT_PAD_UP) menu.row = (menu.row + MENU_ROWS - 1) % MENU_ROWS;
-    if (pressed & SAT_PAD_DOWN) menu.row = (menu.row + 1) % MENU_ROWS;
-    if (menu.row == MENU_MODE) {
-        const int step = turn + (confirm && !turn);
-        menu.mode = (MatchMode)((menu.mode + MODE_COUNT + step) % MODE_COUNT);
+    match_start(&match,TEAMS);
+    match.demo = 1;
+    match.timer = 1;
+}
+
+static void open_main_menu(void)
+{
+    menu.screen = MAIN_MENU;
+    track_ball = rear_view = 0;
+    start_demo();
+}
+
+static int move_row(int row, int first, int count, uint16_t pressed)
+{
+    const int step = !!(pressed & SAT_PAD_DOWN) - !!(pressed & SAT_PAD_UP);
+    if (step) audio_camera();
+    const int rows = count - first;
+    return first + (row - first + step + rows) % rows;
+}
+
+static void use_main_menu(uint16_t pressed)
+{
+    const int confirm = !!(pressed & (SAT_PAD_A|SAT_PAD_B|SAT_PAD_C|SAT_PAD_START));
+    menu.main_row = move_row(menu.main_row,0,MAIN_ROWS,pressed);
+    if (menu.main_row != MAIN_TIME) {
+        if (!confirm) return;
+        audio_confirm();
+        match.partner = 0;
+        start_match((MatchMode)menu.main_row);
+        return;
     }
-    if (!(pressed & SAT_PAD_START) && (!confirm || menu.row == MENU_MODE)) return;
-    menu.open = 0;
-    /* Another mode means another match, whichever way the menu closes. */
-    if (menu.mode != match.mode || (confirm && menu.row == MENU_RESTART)) restart(menu.mode);
+    const int turn = !!(pressed & SAT_PAD_RIGHT) - !!(pressed & SAT_PAD_LEFT);
+    if (!turn && !confirm) return;
+    menu.time = (menu.time + sizeof(match_minutes) + (turn ? turn : 1)) % sizeof(match_minutes);
+    audio_camera();
+}
+
+static void open_pause_menu(void)
+{
+    menu.screen = PAUSED;
+    menu.pause_row = match.phase == OVER ? PAUSE_RESTART : PAUSE_CONTINUE;
+}
+
+static void use_pause_menu(uint16_t pressed)
+{
+    const int over = match.phase == OVER;
+    menu.pause_row = move_row(menu.pause_row,over ? PAUSE_RESTART : PAUSE_CONTINUE,PAUSE_ROWS,pressed);
+    if (!(pressed & (SAT_PAD_A|SAT_PAD_B|SAT_PAD_C|SAT_PAD_START))) return;
+    audio_confirm();
+    if (menu.pause_row == PAUSE_QUIT) open_main_menu();
+    else if (menu.pause_row == PAUSE_RESTART) start_match(match.mode);
+    else menu.screen = PLAYING;
 }
 
 int main(void)
@@ -1151,7 +1252,7 @@ int main(void)
         SAT_PANIC_IF_ERROR(field_lines_init(&markings[set],set));
     init_arena_batch();
     init_football();
-    match_start(&match,CPU);
+    open_main_menu();
     audio_init();
     sat_step_clock_t clock;
     sat_step_clock_init(&clock);
@@ -1165,43 +1266,47 @@ int main(void)
         SAT_PANIC_IF_ERROR(sat_input_poll());
         SAT_PANIC_IF_ERROR(sat_pad_tap_state(0,0,&pad));
         SAT_PANIC_IF_ERROR(sat_pad_tap_state(1,0,&second));
-        if (menu.open) {
-            use_menu(pad.pressed | second.pressed);
-            if (!menu.open) pending_jump[0] = pending_jump[1] = 0;
-            pad.pressed = second.pressed = 0;
-        } else if ((pad.pressed & SAT_PAD_START) && (pad.held & SAT_PAD_X)) {
-            restart(PRACTICE);
-        } else if ((second.pressed & SAT_PAD_START) && match.mode == TEAMS && !match.partner) {
+        const uint16_t pressed = pad.pressed | second.pressed;
+        const Screen before = menu.screen;
+        if (menu.screen == MAIN_MENU) {
+            use_main_menu(pressed);
+        } else if (menu.screen == PAUSED) {
+            use_pause_menu(pressed);
+        } else if ((second.pressed & SAT_PAD_START) && match.mode == TEAMS && !match.partner && match.phase != OVER) {
             /* The second player takes over the mate without stopping the match. */
             match.partner = 1;
             audio_confirm();
-        } else if ((second.pressed & SAT_PAD_START) && match.mode != LOCAL && match.mode != TEAMS) {
-            restart(LOCAL);
-        } else if ((pad.pressed | second.pressed) & SAT_PAD_START) {
-            if (match.phase == OVER) restart(match.mode);
-            else menu = (Menu){.open = 1, .mode = match.mode};
+        } else if (pressed & SAT_PAD_START) {
+            open_pause_menu();
         } else if (pad.pressed & SAT_PAD_Y) {
             track_ball = !track_ball;
             audio_camera();
         }
-        if (!menu.open)
+        /* The button that leaves a menu is not an order to the car. */
+        if (menu.screen != before) pending_jump[0] = pending_jump[1] = 0;
+        if (before != PLAYING) pad.pressed = second.pressed = 0;
+        if (menu.screen == PLAYING)
             rear_view = !track_ball && !match.cars[BLUE].airborne && (pad.held & SAT_PAD_X) && !(pad.held & SAT_PAD_START);
         Controls first = read_controls(0,&pad);
         Controls other = read_controls(1,&second);
         /* A jump pressed while the cars wait must not fire at GO. */
-        const int waiting = menu.open || match.phase == COUNTDOWN;
+        const int waiting = menu.screen != PLAYING || match.phase == COUNTDOWN;
         pending_jump[0] = !waiting && (pending_jump[0] | first.jump);
         pending_jump[1] = !waiting && (pending_jump[1] | other.jump);
         /* A busy view can span more than four fields. Keep the 60 Hz
            simulation in sync while bounding catch-up after a long stall. */
         unsigned ticks = sat_step_clock_steps(&clock,MAX_SIMULATION_STEPS);
-        while (ticks-- && !menu.open) {
+        while (ticks-- && menu.screen != PAUSED) {
+            if (menu.screen == MAIN_MENU) {
+                ++orbit;
+                if (match.phase == OVER) start_demo();
+            }
             first.jump = pending_jump[0];
             other.jump = pending_jump[1];
             pending_jump[0] = pending_jump[1] = 0;
             match_tick(&match,&first,&other);
         }
-        if (menu.open) audio_pause();
+        if (menu.screen != PLAYING) audio_pause();
         else audio_update(&match,first.drift);
         match.events = 0;
         draw();

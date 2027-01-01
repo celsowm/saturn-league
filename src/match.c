@@ -16,15 +16,18 @@ static void place_cars(Match *match)
     kickoff(&match->cars[BLUE],&match->ball);
     drive_spawn(&match->cars[ORANGE],SAT_FX16(70),SAT_FX16(180));
     if (match->mode == TEAMS) {
-        /* The mates start behind, each to the right of its captain. */
-        drive_spawn(&match->cars[BLUE_MATE],-SAT_FX16(95),0);
-        drive_spawn(&match->cars[ORANGE_MATE],SAT_FX16(95),SAT_FX16(180));
-        drive_shift(&match->cars[BLUE_MATE],-SAT_FX16(28));
-        drive_shift(&match->cars[ORANGE_MATE],SAT_FX16(28));
+        /* The mates start to the right of their captains, far enough ahead to
+           be in the player's view. */
+        drive_spawn(&match->cars[BLUE_MATE],-SAT_FX16(38),0);
+        drive_spawn(&match->cars[ORANGE_MATE],SAT_FX16(38),SAT_FX16(180));
+        drive_shift(&match->cars[BLUE_MATE],-SAT_FX16(22));
+        drive_shift(&match->cars[ORANGE_MATE],SAT_FX16(22));
     }
-    /* The bots plan on different ticks, to spread the work. */
-    for (unsigned i = 0; i < MAX_CARS; ++i) match->bots[i] = (Bot){.remaining = i/2*6};
+    /* The captains go for the ball. The bots plan on different ticks, to spread
+       the work. */
+    for (unsigned i = 0; i < MAX_CARS; ++i) match->bots[i] = (Bot){.remaining = i/2*6, .support = i >= BLUE_MATE};
     match->events |= EVENT_RESET;
+    match->waiting = 0;
     if (match->mode == PRACTICE) {
         match->phase = PLAY;
         match->timer = 0;
@@ -50,6 +53,7 @@ void match_start(Match *match, MatchMode mode)
 
 static int human(const Match *match, unsigned car)
 {
+    if (match->demo) return 0;
     return car == BLUE || (car == ORANGE && match->mode == LOCAL) || (car == BLUE_MATE && match->partner);
 }
 
@@ -129,15 +133,27 @@ static sat_fx16_t flat_distance(const sat_vec3_t *a, const sat_vec3_t *b)
     return sat_fx16_abs(a->x - b->x) + sat_fx16_abs(a->z - b->z);
 }
 
-/* How far a car is from playing the ball. Having to come back around it costs
-   extra. */
+/* How far a car is from playing the ball, about where it will be by then.
+   Having to come back around it costs extra. */
 static sat_fx16_t ball_reach(const Match *match, unsigned index)
 {
     const Drive *car = &match->cars[index];
-    const sat_fx16_t ahead = car->center.z - match->ball.position.z;
-    sat_fx16_t reach = flat_distance(&car->center,&match->ball.position);
+    sat_vec3_t ball = match->ball.position;
+    ball.x += match->ball.velocity.x*45;
+    ball.z = SAT_CLAMP(ball.z + match->ball.velocity.z*45,-ARENA_HALF_LENGTH,ARENA_HALF_LENGTH);
+    const sat_fx16_t ahead = car->center.z - ball.z;
+    sat_fx16_t reach = flat_distance(&car->center,&ball);
     if (index % 2 ? ahead < 0 : ahead > 0) reach += SAT_FX16(30);
     return reach;
+}
+
+/* The player is the captain. The mate only plays the ball when it is much
+   better placed, or any better if the player stands still. */
+static int mate_plays(const Match *match, int playing)
+{
+    sat_fx16_t lead = ball_reach(match,BLUE) - ball_reach(match,BLUE_MATE);
+    if (match->waiting > 16) lead += SAT_FX16(110);
+    return lead > (playing ? SAT_FX16(14) : SAT_FX16(30));
 }
 
 static void turn_around(sat_vec3_t *v)
@@ -151,10 +167,15 @@ static Controls think(Match *match, unsigned index)
     Bot *bot = &match->bots[index];
     const Drive *car = &match->cars[index];
     if (match->car_count > 2) {
-        /* One car of a side plays the ball. The margin keeps the two from
+        /* One car of a side plays the ball. The margin keeps two bots from
            swapping all the time. */
-        const sat_fx16_t lead = ball_reach(match,index) - ball_reach(match,index ^ 2);
-        const int support = bot->support ? lead > -SAT_FX16(8) : lead > SAT_FX16(8);
+        int support;
+        if (index == BLUE_MATE && human(match,BLUE)) {
+            support = !mate_plays(match,!bot->support);
+        } else {
+            const sat_fx16_t lead = ball_reach(match,index) - ball_reach(match,index ^ 2);
+            support = bot->support ? lead > -SAT_FX16(8) : lead > SAT_FX16(8);
+        }
         if (support != bot->support) bot->remaining = 0;
         bot->support = support;
     }
@@ -188,6 +209,8 @@ void match_tick(Match *match, const Controls *first, const Controls *second)
         else if (match->phase == PLAY) inputs[i] = think(match,i);
     }
     for (unsigned i = 0; i < match->car_count; ++i) drive_apply(&match->cars[i],&inputs[i]);
+    if (match->phase == PLAY)
+        match->waiting = sat_fx16_abs(match->cars[BLUE].speed) < SAT_FX16(.1) ? match->waiting + 1 : 0;
 
     switch (match->phase) {
     case COUNTDOWN:

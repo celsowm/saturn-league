@@ -92,11 +92,15 @@ static sat_vec3_t approach(const Drive *car, const Ball *ball, sat_vec3_t point)
     return point;
 }
 
-/* Between the ball and the own goal, a pass away from the teammate. */
-static sat_vec3_t cover(const Ball *ball)
+/* A pass behind the ball and beside the teammate, closing in on the goal as
+   the ball comes near it. */
+static sat_vec3_t cover(const Drive *car, const Ball *ball)
 {
-    const sat_fx16_t back = SAT_MAX(SAT_FX16(50),(ARENA_HALF_LENGTH - ball->position.z)/2);
-    return (sat_vec3_t){ball->position.x/2,0,SAT_MIN(ball->position.z + back,SAT_FX16(165))};
+    /* Fall back early: a shot is faster than the car. */
+    const sat_fx16_t coming = SAT_MAX(ball->velocity.z,0)*150;
+    const sat_fx16_t z = SAT_MIN(ball->position.z + coming + SAT_FX16(48),SAT_FX16(165));
+    const sat_fx16_t wing = SAT_CLAMP((SAT_FX16(165) - z)/5,0,SAT_FX16(22));
+    return (sat_vec3_t){ball->position.x/2 + (car->center.x < ball->position.x/2 ? -wing : wing),0,z};
 }
 
 /* Steer around a player on the approach line. If the cars are already
@@ -146,7 +150,7 @@ Controls bot_input(Bot *bot, const Drive *car, const Ball *ball, const Drive *pl
         bot->remaining = PLAN_INTERVAL;
     }
     --bot->remaining;
-    sat_vec3_t point = bot->support ? cover(ball) : approach(car,ball,bot->target);
+    sat_vec3_t point = bot->support ? cover(car,ball) : approach(car,ball,bot->target);
     sat_vec3_t to_ball;
     sat_vec3_sub(&to_ball,&ball->position,&car->center);
     const sat_fx16_t ball_distance = sat_vec3_length(&to_ball);

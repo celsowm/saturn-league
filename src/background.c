@@ -1,5 +1,6 @@
 #include "background.h"
 #include <saturn/color.h>
+#include <saturn/math2d.h>
 #include <saturn/vdp2.h>
 #include <saturn/vdp2_floor.h>
 #include <saturn/vdp2_layers.h>
@@ -23,7 +24,7 @@ enum {
 };
 
 static unsigned next_table;
-static sat_fx16_t cosine = SAT_FX16_ONE, sine;
+static sat_fx16_t cosine = SAT_FX16_ONE, sine, heading;
 static sat_vdp2_rotation_params_t turf;
 static uint32_t coefficients[LINES];
 static int turf_visible;
@@ -152,11 +153,19 @@ sat_result_t background_submit(const sat_mat4_t *view, sat_fx16_t eye_height, un
        Leave room for the screen diagonal at any roll angle. */
     const sat_fx16_t pitch = sat_fx16_mul(view->m[9], SAT_FX16(.5) * (int)focal);
     const sat_fx16_t offset = pitch + (SAT_FX16(40) - eye_height) * 6 / 5 + SAT_FX16(58);
+    /* Where the camera looks, turning right. Pitched up or down, the top of the
+       view tells it as well, so the heading holds on the way up a wall. */
+    const sat_fx16_t climb = -view->m[9];
+    const sat_fx16_t east = view->m[8] + sat_fx16_mul(view->m[4], climb);
+    const sat_fx16_t north = -view->m[10] - sat_fx16_mul(view->m[6], climb);
+    if (sat_fx16_abs(east) + sat_fx16_abs(north) > SAT_FX16_ONE / 32)
+        /* Two pictures for each full turn, which is about what the lens shows. */
+        heading = (sat_fx16_t)sat_atan2_16(east, north) * (2*SIZE);
     const sat_vdp2_rotation_params_t city = {
         .xst = SAT_FX16(-160), .yst = SAT_FX16(-112),
         .dyst = SAT_FX16_ONE, .dx = SAT_FX16_ONE,
         .matrix = {cosine, sine, 0, -sine, cosine, 0},
-        .mx = SAT_FX16(330),
+        .mx = SAT_FX16(330) + heading,
         .my = SAT_FX16(SIZE/2) + SAT_CLAMP(offset, -SAT_FX16(108), SAT_FX16(108)),
         .kx = SAT_FX16_ONE, .ky = SAT_FX16_ONE
     };

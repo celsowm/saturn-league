@@ -22,6 +22,7 @@ enum { BLUE, ORANGE, BLUE_MATE, ORANGE_MATE };
 
 typedef struct {
     MatchMode mode;
+    int demo;           /* The CPU drives every car. */
     int partner;        /* In TEAMS: a second player drives the blue mate. */
     MatchPhase phase;
     unsigned timer;     /* Ticks left in the phase; during play, of the GO sign. */
@@ -31,6 +32,7 @@ typedef struct {
     unsigned events;
     uint16_t pads[PAD_COUNT];  /* Ticks until the pad is back; 0 is ready. */
     unsigned car_count;
+    unsigned waiting;   /* Ticks of play since the player last drove. */
     Drive cars[MAX_CARS];
     Bot bots[MAX_CARS];
     Ball ball;

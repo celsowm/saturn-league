@@ -3,7 +3,7 @@ from pathlib import Path
 from random import Random
 import sys
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 import pitch
 
@@ -12,6 +12,18 @@ city = Image.open(art / "future.png").convert("RGB")
 stands = Image.open(art / "robots.png").convert("RGB")
 if city.size != (512, 256) or stands.size != (512, 88):
     raise ValueError("Expected a 512x256 skyline and a 512x88 grandstand")
+
+# The view turns through the picture twice per lap: shade the right side so that
+# the sky meets itself. The towers keep their shapes.
+SKY, FADE = 208, 200
+left = city.crop((0, 0, 6, 256)).resize((1, 256), Image.Resampling.BOX).filter(ImageFilter.BoxBlur(5))
+right = city.crop((506, 0, 512, 256)).resize((1, 256), Image.Resampling.BOX).filter(ImageFilter.BoxBlur(5))
+for y in range(SKY):
+    strength = min(1, (SKY - y) / 30)
+    step = [(a - b) * strength / FADE for a, b in zip(left.getpixel((0, y)), right.getpixel((0, y)))]
+    for x in range(FADE):
+        at = (512 - FADE + x, y)
+        city.putpixel(at, tuple(max(0, min(255, round(c + d * (x + 1)))) for c, d in zip(city.getpixel(at), step)))
 
 # Give the crowd its own range so the blue sky does not consume the
 # palette entries needed for metallic highlights and the warm lamps.
